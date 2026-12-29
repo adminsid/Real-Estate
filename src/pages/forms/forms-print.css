@@ -1,0 +1,176 @@
+/* Crisp Letter-size print layout for NY BFI, Bill of Sale, and Buyer Pre-Qualification */
+
+.brokerage-paper-sheet {
+  max-width: 8.5in;
+  margin: 0 auto;
+  background: #ffffff;
+  color: #0f172a;
+  border: 1px solid #cbd5e1;
+  box-shadow: 0 4px 20px rgba(15, 23, 42, 0.06);
+  padding: 0.48in;
+  font-size: 11px;
+  line-height: 1.38;
+}
+
+.brokerage-paper-sheet .paper-header {
+  text-align: center;
+  border-bottom: 2.5px solid #0f172a;
+  padding-bottom: 8px;
+  margin-bottom: 12px;
+}
+
+.brokerage-paper-sheet .paper-section {
+  border: 1px solid #1e293b;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  break-inside: avoid;
+}
+
+.brokerage-paper-sheet .paper-section-title {
+  background: #e2e8f0;
+  color: #0f172a;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  padding: 4px 8px;
+  margin: -8px -10px 8px -10px;
+  border-bottom: 1px solid #1e293b;
+}
+
+.brokerage-paper-sheet .paper-field-label {
+  display: block;
+  font-size: 9px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: #334155;
+  margin-bottom: 2px;
+}
+
+.brokerage-paper-sheet .paper-input {
+  width: 100%;
+  border: none;
+  border-bottom: 1px solid #475569;
+  background: transparent;
+  color: #0f172a;
+  font-size: 11px;
+  padding: 3px 2px;
+  outline: none;
+}
+
+.brokerage-paper-sheet .paper-input:focus {
+  border-bottom: 2px solid #0f172a;
+  background: #f8fafc;
+}
+
+.brokerage-paper-sheet table.paper-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 10px;
+}
+
+.brokerage-paper-sheet table.paper-table th,
+.brokerage-paper-sheet table.paper-table td {
+  border: 1px solid #334155;
+  padding: 3px 5px;
+}
+
+.brokerage-paper-sheet table.paper-table th {
+  background: #e2e8f0;
+  font-weight: 700;
+  font-size: 9px;
+  text-transform: uppercase;
+  text-align: left;
+}
+
+.brokerage-paper-sheet table.paper-table td input {
+  width: 100%;
+  border: none;
+  background: transparent;
+  font-size: 10px;
+  padding: 2px;
+  outline: none;
+  color: #0f172a;
+}
+
+.brokerage-paper-sheet table.paper-table td input:focus {
+  background: #f1f5f9;
+}
+
+.brokerage-paper-sheet .paper-total-row td {
+  background: #f1f5f9;
+  font-weight: 700;
+}
+
+.brokerage-paper-sheet .paper-page-break {
+  page-break-before: always;
+  break-before: always;
+}
+
+.brokerage-paper-sheet .paper-page-divider {
+  border-top: 2px dashed #cbd5e1;
+  margin: 22px 0 18px;
+  position: relative;
+}
+
+.brokerage-paper-sheet .paper-page-divider span {
+  position: absolute;
+  top: -9px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: #ffffff;
+  padding: 0 10px;
+  font-size: 10px;
+  font-weight: 600;
+  color: #64748b;
+  letter-spacing: 0.04em;
+}
+
+@page {
+  size: letter portrait;
+  margin: 0.35in;
+}
+
+@media print {
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .brokerage-paper-sheet {
+    max-width: 100% !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+  }
+
+  .brokerage-paper-sheet .paper-section-title,
+  .brokerage-paper-sheet table.paper-table th,
+  .brokerage-paper-sheet .paper-total-row td {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .brokerage-paper-sheet .paper-page-divider {
+    display: none !important;
+  }
+
+  .brokerage-paper-sheet input::placeholder,
+  .brokerage-paper-sheet textarea::placeholder {
+    color: transparent !important;
+  }
+
+  .prequal-print-sheet {
+    max-width: 100% !important;
+    box-shadow: none !important;
+    border: none !important;
+    padding: 0 !important;
+  }
+}

@@ -379,6 +379,28 @@ export const APP_GUIDES: AppGuide[] = [
     path: '/transactions/cma',
   },
   {
+    appId: 'brokerage-forms',
+    title: 'Forms & Proposals',
+    category: 'operations',
+    summary:
+      'Prepare and store NY Buyer Financial Information (BFI) forms, Buyer Pre-Qualification DTI analyses, Bills of Sale, and publishable Property Management Proposals.',
+    whenToUse:
+      'When qualifying a buyer, documenting an asset transfer, or sending a live 3-tier property management proposal to a building owner.',
+    steps: [
+      'Open Forms & Proposals and pick a template: NY BFI, Pre-Qual, Bill of Sale, or PAPM Proposal.',
+      'Use Prefill from CRM Contacts or Listings to fill party and property fields in one click.',
+      'From any saved BFI, click Pre-Qualify Buyer to auto-calculate 30% / 40% / 50% DTI scenarios and liquid cash-to-close coverage.',
+      'For Management Proposals, keep private negotiation notes in Internal Notes (never shown to clients) and click Publish & Share Link when ready.',
+    ],
+    tips: [
+      'Use Print / PDF on BFI, Bill of Sale, or Pre-Qualification for crisp Letter-size PDFs without browser sidebar clutter.',
+      'Client tier confirmations submitted on a published proposal appear in the Client Confirmations tab and notify your team automatically.',
+    ],
+    relatedAppIds: ['deals', 'cma', 'transaction-desk'],
+    routePrefixes: ['/forms'],
+    path: '/forms',
+  },
+  {
     appId: 'transaction-desk',
     title: 'TransactionDesk',
     category: 'operations',

@@ -41,6 +41,7 @@ import { handleListingInquiries } from './lib/listing-inquiries'
 import { saveOfflineNote } from './lib/offline-notes'
 import { handleNext, handleContactRelationships } from './lib/next'
 import { handleBookmarksApi, searchBookmarksForPalette } from './lib/bookmarks'
+import { handleBrokerageForms, handlePublicProposal } from './lib/brokerage-forms'
 import { handleKbApi, runScheduledKbMaintenance, searchKbForPalette } from './lib/kb'
 import { handleOutreachApi, handlePublicCampaignMedia } from './lib/outreach'
 /**
@@ -1037,6 +1038,13 @@ async function handleApi(request: Request, env: Env, path: string, url: URL, ctx
     const raw = await fetchInternalListing(id, tenant.id, env)
     if (raw?.tenantId !== tenant.id) return err('Listing not found', 404)
     return ok(await listingBranding(listingLinkDependencies(env, url.origin), tenant, raw))
+  }
+
+  // ── Public Published Property Management Proposals ────────────────────────
+  if (path.startsWith('/api/public/proposals/')) {
+    const publicTenant = await resolveTenantForHostname(url.hostname, env.DB)
+    if (!publicTenant) return err('Unknown workspace tenant', 404)
+    return handlePublicProposal(request, env, path, publicTenant.id)
   }
 
   // ── Public Lead Submission ────────────────────────────────────────────────
@@ -3521,6 +3529,12 @@ async function handleApi(request: Request, env: Env, path: string, url: URL, ctx
       const session = await getSession(request, env.JWT_SECRET, env.DB)
       if (!session) return authError()
       return handleBookmarksApi(request, env.DB, session, path, url)
+    }
+
+    if (path === '/api/forms' || path.startsWith('/api/forms/')) {
+      const session = await getSession(request, env.JWT_SECRET, env.DB)
+      if (!session) return authError()
+      return handleBrokerageForms(request, env, path, url, session)
     }
 
     if (path === '/api/kb' || path.startsWith('/api/kb/')) {

@@ -142,6 +142,16 @@ export const APP_MODULES: AppModule[] = [
     color: '#3B82F6',
   },
   {
+    id: 'brokerage-forms',
+    name: 'Forms & Proposals',
+    description: 'NY BFI financial statements, Buyer Pre-Qualifications, Bills of Sale, and Property Management Proposals',
+    icon: 'FileText',
+    path: '/forms',
+    status: 'active',
+    category: 'operations',
+    color: '#2563EB',
+  },
+  {
     id: 'transaction-desk',
     name: 'TransactionDesk',
     description: 'Digital forms, e-signatures, and transaction management',
@@ -419,7 +429,7 @@ export function isSubitemVisible(
 
   if (['deals', 'cma', 'transaction-desk'].includes(childId)) return can('transactions', 'read')
 
-  if (categoryId === 'operations' || childId === 'operations-projects') {
+  if (categoryId === 'operations' || childId === 'operations-projects' || childId === 'brokerage-forms') {
     return ['admin', 'broker', 'salesperson', 'assistant'].includes(user.role)
   }
 

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Building2, Check, Copy, Download, FileText, Plus, Trash2, Upload } from 'lucide-react'
-import { useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { Layout } from '@/components/layout/Layout'
 import { toast } from '@/lib/feedback'
 
@@ -135,6 +135,12 @@ export function FormFillerPage() {
         </div>
 
         <div className="flex items-center gap-2">
+          <Link
+            to="/forms"
+            className="inline-flex items-center gap-1.5 rounded-ws-sm border border-ws-border bg-ws-surface px-3 py-2 text-xs font-semibold text-ws-primary hover:bg-ws-hover"
+          >
+            <FileText className="h-3.5 w-3.5" /> Forms &amp; Proposals Vault
+          </Link>
           <button
             type="button"
             onClick={copySummarySheet}
