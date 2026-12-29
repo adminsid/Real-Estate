@@ -1,19 +1,126 @@
 import type { AppModule } from '@/types'
 
+export interface WorkspaceCategoryMeta {
+  id: 'clients' | 'operations' | 'inventory' | 'marketing' | 'learning' | 'hr'
+  label: string
+  description: string
+  icon: string
+  path: string
+  color: string
+}
+
+/**
+ * Single canonical category registry shared across Sidebar, Standardized Category Hub pages
+ * (/workspace/:categoryId), Apps Hub (/apps), Apps Menu, Dashboard, and Settings → Navigation.
+ */
+export const WORKSPACE_CATEGORIES: WorkspaceCategoryMeta[] = [
+  {
+    id: 'clients',
+    label: 'Clients & Network',
+    description: 'Manage your brokerage & personal Address Book, canonical CRM contacts, and professional Network.',
+    icon: 'Users',
+    path: '/workspace/clients',
+    color: '#2563EB',
+  },
+  {
+    id: 'operations',
+    label: 'Deals & Operations',
+    description: 'Coordinate signed-agreement projects, deal pipelines, CMAs, and TransactionDesk forms.',
+    icon: 'BriefcaseBusiness',
+    path: '/workspace/operations',
+    color: '#0EA5E9',
+  },
+  {
+    id: 'inventory',
+    label: 'Listings & Keys',
+    description: 'Browse brokerage listings, check out property keys in Key Center, and manage property media.',
+    icon: 'Building2',
+    path: '/workspace/inventory',
+    color: '#10B981',
+  },
+  {
+    id: 'marketing',
+    label: 'Marketing',
+    description: 'Launch Campaign Studio & Outreach runs, open houses, Brand Hub collateral, and DIRECTOR.EXE.',
+    icon: 'Megaphone',
+    path: '/workspace/marketing',
+    color: '#EC4899',
+  },
+  {
+    id: 'learning',
+    label: 'Resources',
+    description: 'Access Bookmarks & Portals, NY Article 12-A License Law, continuing education, and Knowledge Base.',
+    icon: 'GraduationCap',
+    path: '/workspace/learning',
+    color: '#6366F1',
+  },
+  {
+    id: 'hr',
+    label: 'Brokerage',
+    description: 'Office roster, NY DOS licensing administration, tenant management, and brokerage controls.',
+    icon: 'ShieldCheck',
+    path: '/workspace/hr',
+    color: '#0EA5E9',
+  },
+]
+
+export const WORKSPACE_CATEGORY_MAP: Record<string, WorkspaceCategoryMeta> = Object.fromEntries(
+  WORKSPACE_CATEGORIES.map((c) => [c.id, c]),
+)
+
+export function getWorkspaceCategoryLabel(categoryId: string): string {
+  return WORKSPACE_CATEGORY_MAP[categoryId]?.label || categoryId.charAt(0).toUpperCase() + categoryId.slice(1)
+}
+
+/**
+ * Single canonical Workspace Apps & Modules registry.
+ * NAV_CATEGORIES and DEFAULT_NAV_ITEMS are automatically derived from this list so
+ * Sidebar, Category Pages, Apps Hub, Apps Menu, and Settings → Navigation stay 100% consistent.
+ */
 export const APP_MODULES: AppModule[] = [
-  // — Operations ———————————————————————————————————————
+  // — Clients & Network —————————————————————————————————
+  {
+    id: 'contacts-directory',
+    name: 'Address Book',
+    description: 'Private & brokerage contacts address book, imports, bulk editing, labels, and outreach launch',
+    icon: 'BookUser',
+    path: '/contacts',
+    status: 'active',
+    category: 'clients',
+    color: '#0284C7',
+  },
+  {
+    id: 'crm',
+    name: 'CRM',
+    description: 'Customer Relationship Management — track inquiries, leads, clients, and follow-ups',
+    icon: 'Users',
+    path: '/marketing/crm',
+    status: 'active',
+    category: 'clients',
+    color: '#2563EB',
+  },
+  {
+    id: 'network',
+    name: 'Network',
+    description: 'Brokerage & personal professional directory, company portals, and client introductions',
+    icon: 'Network',
+    path: '/network',
+    status: 'active',
+    category: 'clients',
+    color: '#D97706',
+  },
+
+  // — Deals & Operations ————————————————————————————————
   {
     id: 'operations-projects',
     name: 'Operations',
-    description: 'Coordinate signed-agreement projects, tasks, approvals, and project timelines.',
+    description: 'Coordinate signed-agreement projects, tasks, approvals, and project timelines',
     icon: 'BriefcaseBusiness',
     path: '/operations',
     status: 'active',
     category: 'operations',
     color: '#0EA5E9',
   },
-
-  // — Deals —————————————————————————————————————————————
   {
     id: 'deals',
     name: 'Deals',
@@ -42,17 +149,39 @@ export const APP_MODULES: AppModule[] = [
     path: '/transactions/desk',
     externalUrl: 'https://pr.transactiondesk.com/',
     status: 'active',
-    category: 'transactions',
-    color: '#8B5CF6',
+    category: 'operations',
+    color: '#3B82F6',
   },
 
-  // — Inventory —————————————————————————————————────────
+  // — Listings & Keys ———————————————————————————————————
   {
     id: 'mls',
     name: 'Listings',
-    description: 'Browse and manage real estate listings',
-    icon: 'Map',
-    path: '/inventory/mls',
+    description: 'Browse and manage real estate listings, media kits, and property shares',
+    icon: 'Building2',
+    path: '/listings',
+    status: 'active',
+    category: 'inventory',
+    color: '#10B981',
+  },
+  {
+    id: 'key-center',
+    name: 'Key Center',
+    description: 'Mobile-first property key checkout, return tracking, and office key cabinet log',
+    icon: 'KeyRound',
+    path: '/inventory/keys',
+    externalUrl: 'https://keys.primeamericany.com/',
+    status: 'active',
+    category: 'inventory',
+    color: '#10B981',
+  },
+  {
+    id: 'inventory-admin',
+    name: 'Inventory Admin',
+    description: 'Central listing draft, media upload, and broker approval backend',
+    icon: 'Building2',
+    path: '/inventory/admin',
+    externalUrl: 'https://inventory.primeamericarealestate.com',
     status: 'active',
     category: 'inventory',
     color: '#10B981',
@@ -68,25 +197,14 @@ export const APP_MODULES: AppModule[] = [
     category: 'inventory',
     color: '#10B981',
   },
-  {
-    id: 'inventory-admin',
-    name: 'Inventory Admin',
-    description: 'Central listing draft, media upload, and approval backend',
-    icon: 'Building2',
-    path: '/inventory/admin',
-    externalUrl: 'https://inventory.primeamericarealestate.com',
-    status: 'active',
-    category: 'inventory',
-    color: '#10B981',
-  },
 
   // — Marketing —————————————————————————————————————————
   {
-    id: 'crm',
-    name: 'CRM',
-    description: 'Customer Relationship Management — track leads and clients',
-    icon: 'Users',
-    path: '/marketing/crm',
+    id: 'campaigns',
+    name: 'Campaign Studio & Outreach',
+    description: 'Reusable Campaign Packs, multi-channel link/media previews, Rapid-Send Runner, and external action protocols',
+    icon: 'Send',
+    path: '/marketing/campaigns',
     status: 'active',
     category: 'marketing',
     color: '#EC4899',
@@ -115,7 +233,7 @@ export const APP_MODULES: AppModule[] = [
   {
     id: 'brand-marketing-hub',
     name: 'Brand & Marketing Hub',
-    description: 'Logos, marketing collateral, templates, and company brand assets',
+    description: 'Logos, marketing collateral, Canva templates, and company brand assets',
     icon: 'Sparkles',
     path: '/marketing/brand-marketing-hub',
     externalUrl: '/api/sso/redirect?app=brand-hub&return_to=%2Fdashboard',
@@ -134,21 +252,20 @@ export const APP_MODULES: AppModule[] = [
     color: '#EC4899',
   },
 
-  // — Learning & Compliance —————————————————————————————
+  // — Resources & Compliance ————————————————————————————
   {
-    id: 'academy',
-    name: 'Academy',
-    description: 'Continuing education, CE credits, and license renewal',
-    icon: 'GraduationCap',
-    path: '/learning/academy',
-    externalUrl: 'https://primeamerica.theceshop.com/real-estate/',
+    id: 'bookmarks',
+    name: 'Bookmarks & Portals',
+    description: 'Searchable library of industry portals, marketing sites, NY gov links, and personal bookmarks',
+    icon: 'Bookmark',
+    path: '/resources/bookmarks',
     status: 'active',
     category: 'learning',
     color: '#6366F1',
   },
   {
     id: 'license-law',
-    name: 'License Law',
+    name: 'License Law (NY 12-A)',
     description: 'NY Real Estate Article 12-A — eAccess NY compliance resources',
     icon: 'Scale',
     path: '/learning/license-law',
@@ -157,12 +274,22 @@ export const APP_MODULES: AppModule[] = [
     color: '#6366F1',
   },
   {
+    id: 'academy',
+    name: 'NYCE Academy',
+    description: 'Real estate education, mentorship, licensing prep, and continuing education at NYCEAcademy.com',
+    icon: 'GraduationCap',
+    path: '/learning/academy',
+    externalUrl: 'https://nyceacademy.com/',
+    status: 'active',
+    category: 'learning',
+    color: '#6366F1',
+  },
+  {
     id: 'prime-america-kb',
     name: 'Prime America KB',
-    description: 'Prime America Real Estate knowledge base hub for admin and brokers',
+    description: 'Company Brain knowledge base — SOPs, brokerage workflows, compliance references, and role-scoped guides',
     icon: 'BookOpen',
-    path: '/learning/kb',
-    externalUrl: 'https://prime-america-kb.lama-4db.workers.dev/hub/',
+    path: '/resources/kb',
     status: 'active',
     category: 'learning',
     color: '#6366F1',
@@ -173,19 +300,49 @@ export const APP_MODULES: AppModule[] = [
     description: 'Broker license education and exam preparation resources',
     icon: 'Award',
     path: '/learning/broker',
-    externalUrl: 'https://primeamerica.theceshop.com/real-estate/',
+    externalUrl: 'https://nyceacademy.com/',
     status: 'coming_soon',
     category: 'learning',
     color: '#6366F1',
   },
 
-  // — HR & Compliance ———————————————————————————————————
+  // — Brokerage & HR ————————————————————————————————————
+  {
+    id: 'executive-scorecard',
+    name: 'Executive Scorecard',
+    description: 'CEO & Principal KPI scorecard, quarterly NY 12-A compliance audits, and locked review packs',
+    icon: 'Gauge',
+    path: '/executive',
+    status: 'active',
+    category: 'hr',
+    color: '#0EA5E9',
+  },
   {
     id: 'hr-roster',
-    name: 'HR & Roster',
+    name: 'Team & HR',
     description: 'NY Department of State licensing registry & broker roster',
     icon: 'Building2',
     path: '/hr',
+    status: 'active',
+    category: 'hr',
+    color: '#0EA5E9',
+  },
+  {
+    id: 'tenant-management',
+    name: 'Tenant Management',
+    description: 'Manage brokerage tenants, hostnames, and super-admin controls',
+    icon: 'ShieldCheck',
+    path: '/user-management',
+    status: 'active',
+    category: 'hr',
+    color: '#0EA5E9',
+  },
+  {
+    id: 'director-admin',
+    name: 'DIRECTOR Admin',
+    description: 'Configure DIRECTOR.EXE models, quotas, and tenant prompts',
+    icon: 'Settings',
+    path: '/admin/director',
     status: 'active',
     category: 'hr',
     color: '#0EA5E9',
@@ -195,6 +352,7 @@ export const APP_MODULES: AppModule[] = [
 export interface NavCategory {
   id: string
   label: string
+  description?: string
   icon: string
   path: string
   color: string
@@ -209,102 +367,70 @@ export interface NavItem {
   externalUrl?: string
 }
 
-export const NAV_CATEGORIES: NavCategory[] = [
-  {
-    id: 'operations',
-    label: 'Operations',
-    icon: 'BriefcaseBusiness',
-    path: '/operations',
-    color: '#0EA5E9',
-    children: [
-      { id: 'operations-projects', label: 'Projects', path: '/operations' },
-      { id: 'deals', label: 'Deals', path: '/transactions/pipeline' },
-      { id: 'cma', label: 'CMA', path: '/transactions/cma' },
-    ],
-  },
-  {
-    id: 'transactions',
-    label: 'Transactions',
-    icon: 'ArrowLeftRight',
-    path: '/transactions',
-    color: '#3B82F6',
-    children: [
-      { id: 'transaction-desk', label: 'TransactionDesk', path: '/transactions/desk', externalUrl: 'https://pr.transactiondesk.com/' },
-    ],
-  },
-  {
-    id: 'inventory',
-    label: 'Inventory',
-    icon: 'Building2',
-    path: '/inventory/mls',
-    color: '#10B981',
-    children: [
-      { id: 'mls', label: 'Listings', path: '/inventory/mls' },
-      { id: 'inventory-admin', label: 'Inventory Admin', path: '/inventory/admin', externalUrl: 'https://inventory.primeamericarealestate.com' },
-      { id: 'onekey-portal', label: 'OneKey MLS', path: '/inventory/onekey', externalUrl: 'https://onekey.clareity.net/layouts' },
-    ],
-  },
-  {
-    id: 'marketing',
-    label: 'Marketing',
-    icon: 'Megaphone',
-    path: '/marketing/crm',
-    color: '#EC4899',
-    children: [
-      { id: 'crm', label: 'CRM', path: '/marketing/crm' },
-      { id: 'openhouse-list', label: 'Open Houses', path: '/marketing/openhouses' },
-      { id: 'openhouse-admin', label: 'Open House Admin', path: '/marketing/openhouse-admin', externalUrl: 'https://openhouse.primeamericarealestate.com' },
-      { id: 'brand-marketing-hub', label: 'Brand & Marketing Hub', path: '/marketing/brand-marketing-hub', externalUrl: '/api/sso/redirect?app=brand-hub&return_to=%2Fdashboard' },
-      { id: 'director', label: 'DIRECTOR.EXE', path: '/marketing/director' },
-    ],
-  },
-  {
-    id: 'learning',
-    label: 'Learning & Compliance',
-    icon: 'GraduationCap',
-    path: '/learning/license-law',
-    color: '#6366F1',
-    children: [
-      { id: 'academy', label: 'Academy', path: '/learning/academy', externalUrl: 'https://primeamerica.theceshop.com/real-estate/' },
-      { id: 'license-law', label: 'License Law (NY 12-A)', path: '/learning/license-law' },
-      { id: 'prime-america-kb', label: 'Prime America KB', path: '/learning/kb', externalUrl: 'https://prime-america-kb.lama-4db.workers.dev/hub/' },
-      { id: 'broker-course', label: 'Broker License', path: '/learning/broker', status: 'coming_soon' },
-    ],
-  },
-  {
-    id: 'hr',
-    label: 'HR & Compliance',
-    icon: 'Building2',
-    path: '/hr',
-    color: '#0EA5E9',
-    children: [
-      { id: 'hr-roster', label: 'HR & NY DOS Roster', path: '/hr' },
-    ],
-  },
-]
+/** Auto-derived from WORKSPACE_CATEGORIES + APP_MODULES for 100% consistency. */
+export const NAV_CATEGORIES: NavCategory[] = WORKSPACE_CATEGORIES.map((cat) => ({
+  id: cat.id,
+  label: cat.label,
+  description: cat.description,
+  icon: cat.icon,
+  path: cat.path,
+  color: cat.color,
+  children: APP_MODULES.filter((m) => m.category === cat.id).map((m) => ({
+    id: m.id,
+    label: m.name,
+    path: m.path,
+    status: m.status,
+    externalUrl: m.externalUrl,
+  })),
+}))
 
-export function isSubitemVisible(childId: string, categoryId: string, user: any, can: (module: string, action: string) => boolean): boolean {
+const ADMIN_BROKER_ONLY_IDS = new Set([
+  'inventory-admin',
+  'openhouse-admin',
+  'director-admin',
+])
+
+export function isSubitemVisible(
+  childId: string,
+  categoryId: string,
+  user: any,
+  can: (module: string, action: string) => boolean,
+): boolean {
   if (!user) return false
   if (user.role === 'admin') return true
+  if (childId === 'bookmarks' || childId === 'key-center') return true
+  if (childId === 'prime-america-kb') {
+    return ['admin', 'broker', 'salesperson', 'assistant'].includes(user.role)
+  }
+  if (childId === 'tenant-management') return false
+  if (childId === 'executive-scorecard') {
+    return ['admin', 'broker'].includes(user.role) && can('executive', 'read')
+  }
+
+  if (childId === 'contacts-directory') {
+    return Boolean(user.directoryEnabled) && can('crm', 'read')
+  }
+  if (childId === 'crm') {
+    return can('crm', 'read')
+  }
+  if (childId === 'network') {
+    return can('network', 'read')
+  }
 
   if (['deals', 'cma', 'transaction-desk'].includes(childId)) return can('transactions', 'read')
 
   if (categoryId === 'operations' || childId === 'operations-projects') {
-    return ['admin', 'broker', 'salesperson'].includes(user.role)
+    return ['admin', 'broker', 'salesperson', 'assistant'].includes(user.role)
   }
 
-  // Hide satellite admin tools from salesperson and assistant
-  if (['inventory-admin', 'openhouse-admin', 'prime-america-kb'].includes(childId)) {
+  // Hide satellite/broker admin tools from salesperson and assistant
+  if (ADMIN_BROKER_ONLY_IDS.has(childId)) {
     return ['admin', 'broker'].includes(user.role)
   }
 
-  // HR is broker and admin only
+  // HR / Brokerage is broker and admin only
   if (categoryId === 'hr' || childId === 'hr-roster') {
     return ['admin', 'broker'].includes(user.role) || can('hr', 'read')
-  }
-
-  if (childId === 'crm') {
-    return can('crm', 'read')
   }
 
   let catModule = categoryId
@@ -312,55 +438,71 @@ export function isSubitemVisible(childId: string, categoryId: string, user: any,
     catModule = 'listings'
   } else if (categoryId === 'transactions') {
     catModule = 'transactions'
+  } else if (categoryId === 'clients') {
+    catModule = 'crm'
   }
 
   return can(catModule, 'read')
 }
 
-export function isCategoryVisible(cat: { id: string; children?: { id: string }[] }, user: any, can: (module: string, action: string) => boolean): boolean {
+export function isCategoryVisible(
+  cat: { id: string; children?: { id: string }[] },
+  user: any,
+  can: (module: string, action: string) => boolean,
+): boolean {
   if (!user) return false
   if (user.role === 'admin') return true
 
+  if (cat.id === 'learning' || cat.id === 'inventory') {
+    // Learning always has Bookmarks; Inventory always has Key Center for all authenticated agents
+    return true
+  }
+
+  if (cat.id === 'clients') {
+    return can('crm', 'read') || can('network', 'read')
+  }
+
   if (cat.id === 'operations') {
-    return ['admin', 'broker', 'salesperson'].includes(user.role) ||
-      !!cat.children?.some(child => isSubitemVisible(child.id, cat.id, user, can))
+    return (
+      ['admin', 'broker', 'salesperson', 'assistant'].includes(user.role) ||
+      !!cat.children?.some((child) => isSubitemVisible(child.id, cat.id, user, can))
+    )
   }
 
   if (cat.id === 'hr') {
     return ['admin', 'broker'].includes(user.role) || can('hr', 'read')
   }
 
-  let catModule = cat.id
-  if (cat.id === 'inventory') {
-    catModule = 'listings'
-  }
-
+  const catModule = cat.id
   if (!can(catModule, 'read')) {
     return false
   }
 
   if (cat.children && cat.children.length > 0) {
-    return cat.children.some(child => isSubitemVisible(child.id, cat.id, user, can))
+    return cat.children.some((child) => isSubitemVisible(child.id, cat.id, user, can))
   }
 
   return true
 }
 
-export function deduplicateAppModules<T extends { id?: string; name?: string; path?: string; externalUrl?: string }>(modules: T[]): T[] {
-  const normalizeUrl = (url?: string) => (url || '').toLowerCase().replace(/^https?:\/\//, '').replace(/\/+$/, '')
+export function deduplicateAppModules<
+  T extends { id?: string; name?: string; path?: string; externalUrl?: string },
+>(modules: T[]): T[] {
+  const normalizeUrl = (url?: string) =>
+    (url || '').toLowerCase().replace(/^https?:\/\//, '').replace(/\/+$/, '')
   const seenKeys = new Set<string>()
   return modules.filter((m) => {
-    const idKey = (m.id || '').toLowerCase().trim()
-    const nameKey = (m.name || '').toLowerCase().trim()
-    const urlKey = normalizeUrl(m.externalUrl || m.path)
+    const idKey = (m.id || '').toLowerCase()
+    const urlKey = m.externalUrl ? `ext:${normalizeUrl(m.externalUrl)}` : ''
+    const pathKey = !m.externalUrl && m.path ? `path:${m.path.toLowerCase().replace(/\/+$/, '')}` : ''
 
     if (idKey && seenKeys.has(`id:${idKey}`)) return false
-    if (nameKey && seenKeys.has(`name:${nameKey}`)) return false
-    if (urlKey && seenKeys.has(`url:${urlKey}`)) return false
+    if (urlKey && seenKeys.has(urlKey)) return false
+    if (pathKey && seenKeys.has(pathKey)) return false
 
     if (idKey) seenKeys.add(`id:${idKey}`)
-    if (nameKey) seenKeys.add(`name:${nameKey}`)
-    if (urlKey) seenKeys.add(`url:${urlKey}`)
+    if (urlKey) seenKeys.add(urlKey)
+    if (pathKey) seenKeys.add(pathKey)
     return true
   })
 }
@@ -378,16 +520,20 @@ export interface NavOverrideItem {
 }
 
 export const PROTECTED_NAV_IDS = new Set([
-  'dashboard', 'network', 'deals', 'cma', 'transaction-desk',
-  'mls', 'inventory-admin', 'onekey-portal',
-  'crm', 'openhouse-list', 'openhouse-admin', 'brand-marketing-hub',
-  'director', 'director-admin',
-  'academy', 'license-law', 'prime-america-kb', 'broker-course',
-  'hr-roster', 'settings',
+  'dashboard',
+  'apps-hub',
+  'settings',
+  ...APP_MODULES.map((m) => m.id),
 ])
 
+function defaultRoleVisibilityForApp(id: string, category: string): NavOverrideItem['roleVisibility'] {
+  if (id === 'tenant-management') return 'admin'
+  if (ADMIN_BROKER_ONLY_IDS.has(id) || category === 'hr') return 'admin_broker'
+  return 'all'
+}
+
+/** Auto-derived from APP_MODULES + core items so Settings → Navigation matches Workspace & Apps Hub. */
 export const DEFAULT_NAV_ITEMS: NavOverrideItem[] = [
-  // Core Top-Level
   {
     id: 'dashboard',
     label: 'Dashboard',
@@ -398,214 +544,98 @@ export const DEFAULT_NAV_ITEMS: NavOverrideItem[] = [
     active: true,
     roleVisibility: 'all',
   },
+  ...APP_MODULES.map((m, idx) => ({
+    id: m.id,
+    label: m.name,
+    path: m.path,
+    icon: m.icon,
+    parentSection: m.category,
+    sortOrder: 10 + idx,
+    active: true,
+    roleVisibility: defaultRoleVisibilityForApp(m.id, m.category),
+    ...(m.externalUrl ? { externalUrl: m.externalUrl } : {}),
+  })),
   {
-    id: 'network',
-    label: 'Real Estate Network',
-    path: '/network',
-    icon: 'Network',
+    id: 'apps-hub',
+    label: 'Apps Hub',
+    path: '/apps',
+    icon: 'LayoutGrid',
     parentSection: 'core',
-    sortOrder: 2,
+    sortOrder: 90,
     active: true,
     roleVisibility: 'all',
   },
-
-  // Operations tools
-  {
-    id: 'deals',
-    label: 'Deals',
-    path: '/transactions/pipeline',
-    icon: 'ArrowLeftRight',
-    parentSection: 'operations',
-    sortOrder: 10,
-    active: true,
-    roleVisibility: 'all',
-  },
-  {
-    id: 'cma',
-    label: 'CMA',
-    path: '/transactions/cma',
-    icon: 'BarChart3',
-    parentSection: 'operations',
-    sortOrder: 11,
-    active: true,
-    roleVisibility: 'all',
-  },
-  {
-    id: 'transaction-desk',
-    label: 'TransactionDesk',
-    path: '/transactions/desk',
-    icon: 'FileSignature',
-    parentSection: 'transactions',
-    sortOrder: 12,
-    active: true,
-    roleVisibility: 'all',
-    externalUrl: 'https://pr.transactiondesk.com/',
-  },
-
-  // Inventory
-  {
-    id: 'mls',
-    label: 'Listings',
-    path: '/inventory/mls',
-    icon: 'Map',
-    parentSection: 'inventory',
-    sortOrder: 20,
-    active: true,
-    roleVisibility: 'all',
-  },
-  {
-    id: 'inventory-admin',
-    label: 'Inventory Admin',
-    path: '/inventory/admin',
-    icon: 'Building2',
-    parentSection: 'inventory',
-    sortOrder: 21,
-    active: true,
-    roleVisibility: 'admin_broker',
-    externalUrl: 'https://inventory.primeamericarealestate.com',
-  },
-  {
-    id: 'onekey-portal',
-    label: 'OneKey MLS',
-    path: '/inventory/onekey',
-    icon: 'ExternalLink',
-    parentSection: 'inventory',
-    sortOrder: 22,
-    active: true,
-    roleVisibility: 'all',
-    externalUrl: 'https://onekey.clareity.net/layouts',
-  },
-
-  // Marketing
-  {
-    id: 'crm',
-    label: 'CRM',
-    path: '/marketing/crm',
-    icon: 'Users',
-    parentSection: 'marketing',
-    sortOrder: 30,
-    active: true,
-    roleVisibility: 'all',
-  },
-  {
-    id: 'openhouse-list',
-    label: 'Open Houses',
-    path: '/marketing/openhouses',
-    icon: 'Home',
-    parentSection: 'marketing',
-    sortOrder: 31,
-    active: true,
-    roleVisibility: 'all',
-  },
-  {
-    id: 'openhouse-admin',
-    label: 'Open House Admin',
-    path: '/marketing/openhouse-admin',
-    icon: 'ExternalLink',
-    parentSection: 'marketing',
-    sortOrder: 32,
-    active: true,
-    roleVisibility: 'admin_broker',
-    externalUrl: 'https://openhouse.primeamericarealestate.com',
-  },
-  {
-    id: 'brand-marketing-hub',
-    label: 'Brand & Marketing Hub',
-    path: '/marketing/brand-marketing-hub',
-    icon: 'Sparkles',
-    parentSection: 'marketing',
-    sortOrder: 33,
-    active: true,
-    roleVisibility: 'all',
-    externalUrl: '/api/sso/redirect?app=brand-hub&return_to=%2Fdashboard',
-  },
-  {
-    id: 'director',
-    label: 'DIRECTOR.EXE',
-    path: '/marketing/director',
-    icon: 'Terminal',
-    parentSection: 'marketing',
-    sortOrder: 34,
-    active: true,
-    roleVisibility: 'all',
-  },
-  {
-    id: 'director-admin',
-    label: 'DIRECTOR Admin',
-    path: '/admin/director',
-    icon: 'Settings',
-    parentSection: 'settings',
-    sortOrder: 61,
-    active: true,
-    roleVisibility: 'admin_broker',
-  },
-
-  // Learning & Compliance
-  {
-    id: 'academy',
-    label: 'Academy',
-    path: '/learning/academy',
-    icon: 'GraduationCap',
-    parentSection: 'learning',
-    sortOrder: 40,
-    active: true,
-    roleVisibility: 'all',
-    externalUrl: 'https://primeamerica.theceshop.com/real-estate/',
-  },
-  {
-    id: 'license-law',
-    label: 'License Law (NY 12-A)',
-    path: '/learning/license-law',
-    icon: 'Scale',
-    parentSection: 'learning',
-    sortOrder: 41,
-    active: true,
-    roleVisibility: 'all',
-  },
-  {
-    id: 'prime-america-kb',
-    label: 'Prime America KB',
-    path: '/learning/kb',
-    icon: 'BookOpen',
-    parentSection: 'learning',
-    sortOrder: 42,
-    active: true,
-    roleVisibility: 'admin_broker',
-    externalUrl: 'https://prime-america-kb.lama-4db.workers.dev/hub/',
-  },
-  {
-    id: 'broker-course',
-    label: 'Broker License',
-    path: '/learning/broker',
-    icon: 'Award',
-    parentSection: 'learning',
-    sortOrder: 43,
-    active: true,
-    roleVisibility: 'all',
-    externalUrl: 'https://primeamerica.theceshop.com/real-estate/',
-  },
-
-  // HR & Compliance
-  {
-    id: 'hr-roster',
-    label: 'HR & NY DOS Roster',
-    path: '/hr',
-    icon: 'Building2',
-    parentSection: 'hr',
-    sortOrder: 50,
-    active: true,
-    roleVisibility: 'admin_broker',
-  },
-
-  // Settings
   {
     id: 'settings',
     label: 'Settings',
     path: '/settings',
     icon: 'Settings',
     parentSection: 'settings',
-    sortOrder: 60,
+    sortOrder: 99,
     active: true,
     roleVisibility: 'all',
   },
 ]
+
+/**
+ * Merges saved tenant navOverrides with DEFAULT_NAV_ITEMS so newly added Workspace apps
+ * (like Campaign Studio and Key Center) appear automatically alongside existing customizations.
+ */
+export function resolveNavOverrides(dashboardSettings?: string | null): NavOverrideItem[] {
+  let saved: NavOverrideItem[] = []
+  try {
+    const ds = dashboardSettings ? JSON.parse(dashboardSettings) : {}
+    if (Array.isArray(ds.navOverrides)) saved = ds.navOverrides
+  } catch {
+    saved = []
+  }
+  if (!saved.length) return DEFAULT_NAV_ITEMS
+
+  const byId = new Map<string, NavOverrideItem>()
+  for (const def of DEFAULT_NAV_ITEMS) {
+    byId.set(def.id, def)
+  }
+  const legacyAcademyUrl = 'https://primeamerica.theceshop.com/real-estate/'
+  for (const item of saved) {
+    if (!item || !item.id) continue
+    const base = byId.get(item.id)
+    if (base) {
+      const isLegacyAcademy =
+        (item.id === 'academy' || item.id === 'broker-course') &&
+        (!item.externalUrl || item.externalUrl.replace(/\/+$/, '') === legacyAcademyUrl.replace(/\/+$/, ''))
+      const isLegacyKb =
+        item.id === 'prime-america-kb' &&
+        (Boolean(item.externalUrl) || item.path === '/learning/kb')
+      // Preserve admin label/sortOrder/active/roleVisibility while keeping canonical path/section valid
+      const mergedItem: NavOverrideItem = {
+        ...base,
+        ...item,
+        label:
+          item.id === 'academy' && (!item.label || item.label === 'Academy')
+            ? base.label
+            : item.label || base.label,
+        path: isLegacyKb ? base.path : item.path || base.path,
+        roleVisibility:
+          isLegacyKb && item.roleVisibility === 'admin_broker'
+            ? base.roleVisibility
+            : item.roleVisibility || base.roleVisibility,
+        externalUrl: isLegacyKb
+          ? undefined
+          : isLegacyAcademy
+            ? base.externalUrl
+            : item.externalUrl ?? base.externalUrl,
+        parentSection:
+          item.parentSection === 'transactions'
+            ? 'operations'
+            : item.parentSection === 'marketing' && item.id === 'crm'
+              ? 'clients'
+              : item.parentSection || base.parentSection,
+      }
+      if (isLegacyKb) delete mergedItem.externalUrl
+      byId.set(item.id, mergedItem)
+    } else {
+      byId.set(item.id, item)
+    }
+  }
+  return Array.from(byId.values()).sort((a, b) => a.sortOrder - b.sortOrder)
+}

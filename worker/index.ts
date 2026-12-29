@@ -1,13 +1,41 @@
+import { listingMediaResponse, listingMediaURLs } from './lib/listing-media'
+import { listingImageURL } from '../src/domain/listingImage'
+export {OperationsRoom} from './lib/operations-room'
+import { listingAgentService } from './lib/listing-agent'
+import { propertyDetails } from '../src/domain/listingPropertyDetails'
+export { ListingEvents } from './lib/listing-events'
+import { listingLiveRoute } from './lib/listing-live-routes'
+import { appRelease } from '../src/lib/app-release'
+import { handleNotifications } from './lib/notifications'
+import { isPublicListingView } from '../src/domain/listingRoutes'
+import { listingBootHTML, listingContextURL } from '../src/domain/listingPublicBoot'
+import { existingListingLinks, listingAgentId, listingBranding, resolveLegacyListingLink, mintListingLinks, resolveListingLink, type ListingLinkDependencies } from './lib/listing-public-links'
+import { getListingStreet, getListingPlace } from '../src/domain/listingDisplay'
+import { getListingPresentation } from '../src/domain/listingPresentation'
+import { RosterSyncError, syncCompanyLicenseDataFromNY } from './lib/roster-sync'
+import { hrDirectoryQuery, hrEnhancedDirectoryQuery, hasHrExtendedTables } from './lib/hr-directory'
 import { handleOperations } from './lib/operations'
+import { handleHRWorkflows } from './lib/hr-workflows'
+import { handleHROrg, syncHrSearchRow } from './lib/hr-org'
+import { handleHRRecruiting, hydrateAcceptedInvitation } from './lib/hr-recruiting'
+import { handleExecutive } from './lib/executive'
+import { navigationCounts } from './lib/navigation-counts'
+import { searchStateLicenses } from './lib/state-licenses'
+import { creationId, duplicateResponse, networkDuplicateFilter, networkDuplicates, validCreationRequestId } from './lib/duplicate-records'
 import { completePasswordReset, storePasswordResetToken } from './lib/password-reset'
 import { startOperationsAgreement } from './lib/operations-agreements'
 import { avatarUrl as resolveAvatarUrl } from '../src/lib/avatar'
 import { launchRoutes } from './lib/agent-launch'
 import { processIntake, type Intake } from './lib/lead-intake'
+import { resolveLeadAssignment } from './lib/lead-assignment'
 import { deliverNotificationEmails } from './lib/agent-notifications'
+import { deliverLeadEmails, handleLeadEmailRouting, leadEmailStatements } from './lib/lead-email'
 import { handleListingInquiries } from './lib/listing-inquiries'
 import { saveOfflineNote } from './lib/offline-notes'
 import { handleNext, handleContactRelationships } from './lib/next'
+import { handleBookmarksApi, searchBookmarksForPalette } from './lib/bookmarks'
+import { handleKbApi, runScheduledKbMaintenance, searchKbForPalette } from './lib/kb'
+import { handleOutreachApi, handlePublicCampaignMedia } from './lib/outreach'
 /**
  * RE Workspace — Cloudflare Worker (Gateway)
  *
@@ -23,9 +51,13 @@ import { handleNext, handleContactRelationships } from './lib/next'
  */
 
 import { getAssetFromKV, NotFoundError } from '@cloudflare/kv-asset-handler'
+import { getConnectConfig, isConnectRequest } from './lib/connect/config'
+import { connectPortal, workspaceConnect } from './lib/connect/portal'
+import { expireConnectCredentials } from './lib/connect/auth'
 // @ts-ignore
 import manifestJSON from '__STATIC_CONTENT_MANIFEST'
 const assetManifest = JSON.parse(manifestJSON)
+const publicListingAssetHints = Object.keys(assetManifest).filter((key) => /^assets\/(PublicListing-|ListingDetail-|listings-).+\.(js|css)$/.test(key)).map((key) => `<link rel="${key.endsWith('.css') ? 'stylesheet' : 'modulepreload'}" href="/${key}">`).join('')
 
 import {
   hashPassword,
@@ -59,10 +91,25 @@ import {
   sendManualUserWelcomeEmail,
   workspaceEmailUrl,
 } from './lib/email'
+import { isWorkspaceDateFormat, isWorkspaceTimeFormat } from '../src/utils/workspace-date-time'
 import { resolveOrCreateTenant, getTenant, isPrimeAmericaEmail, resolveTenantForHostname } from './lib/tenant'
 import { dollarsToCents, necFilingThresholdCents } from './lib/commission'
 import { handleDirectorRequest } from './lib/director-routes'
 import { imageBytesToDataUrl, parseBusinessCardOcrResponse } from './lib/network'
+import {
+  buildCompanySummaries,
+  enrichCompanyFromOpenWeb,
+  mergeEnrichmentWithManualFields,
+  parseManualFields,
+  type NetworkConnectionRow,
+  type StoredNetworkCompany,
+} from './lib/network-companies'
+import {
+  companySlug,
+  extractBusinessDomain,
+  normalizeCompanyName,
+  safeExternalUrl,
+} from '../src/domain/network-companies'
 import type { Ai } from '@cloudflare/workers-types'
 
 import type { D1Database, KVNamespace, ExecutionContext, Fetcher, R2Bucket } from '@cloudflare/workers-types'
@@ -70,8 +117,12 @@ import type { D1Database, KVNamespace, ExecutionContext, Fetcher, R2Bucket } fro
 // ── Env ──────────────────────────────────────────────────────────────────────
 
 export interface Env {
+  DIRECTORY_TENANT_ID?: string
+  OPERATIONS_LIVE?: DurableObjectNamespace
+  LISTING_EVENTS: DurableObjectNamespace
   __STATIC_CONTENT: any
   DB: D1Database
+  DOS_DB?: D1Database
   EMAIL_TOKENS_KV: KVNamespace
   EMAIL: { send: (msg: any) => Promise<void> }
   JWT_SECRET: string
@@ -82,6 +133,10 @@ export interface Env {
   APP_ENV: string
   APP_BASE_URL: string
   FROM_EMAIL: string
+  CONNECT_ORIGIN?: string
+  CONNECT_TENANT_ID?: string
+  CONNECT_SEARCH_ORIGIN?: string
+  CONNECT_SEARCH?: Fetcher
   INVENTORY_WORKER_URL: string
   // Service bindings for modules
   AUTH?: Fetcher
@@ -179,6 +234,18 @@ async function createNotification(db: D1Database, tenantId: string, message: str
     .run()
 }
 
+// Enable one brokerage. The gateway independently rechecks scope on each CRM request.
+function directoryTenant(env: Env, tenantId: string) {
+  return !!tenantId && env.DIRECTORY_TENANT_ID === tenantId
+}
+
+async function directoryVisible(env: Env, user: UserRow, permissions: Record<string, boolean>) {
+  if (!directoryTenant(env, user.tenant_id) || !permissions['crm:read']) return false
+  if (user.role !== 'assistant') return true
+  const delegation = await resolveAssistantAssignment(env.DB, user.id, user.tenant_id)
+  return delegation?.canAccessContacts === 1
+}
+
 function safeUser(u: UserRow) {
   const { password_hash, ...safe } = u
   return safe
@@ -257,232 +324,6 @@ async function resolveAssistantAssignment(
   }
 }
 
-interface NyLicenseRow {
-  business_name?: string
-  business_address_1?: string
-  business_city?: string
-  business_state?: string
-  business_zip?: string
-  county?: string
-  license_holder_name?: string
-  license_expiration_date?: string
-  license_number?: string
-  license_type?: string
-}
-
-function escapeSocrataLiteral(value: string): string {
-  return value.replace(/'/g, "''")
-}
-
-function normalizeName(value: string): string {
-  return value
-    .toLowerCase()
-    .replace(/[^a-z0-9 ]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-}
-
-function isoDatePart(value?: string | null): string | null {
-  if (!value || value.length < 10) return null
-  return value.slice(0, 10)
-}
-
-async function syncCompanyLicenseDataFromNY(
-  db: D1Database,
-  tenantId: string,
-  companyLicenseNumber: string,
-): Promise<{
-  businessName: string
-  totalAgents: number
-  matchedUsers: number
-  licenseNumber: string
-  licenseHolderName: string | null
-  licenseType: string | null
-  licenseExpirationDate: string | null
-  syncedAt: string
-  autoCreatedUsers: number
-  autoCreatedList: Array<{ name: string; licenseNumber: string | null }>
-  removedUsersList: Array<{ name: string; email: string }>
-}> {
-  const normalizedLicense = companyLicenseNumber.trim().toUpperCase()
-  if (!normalizedLicense) {
-    throw new Error('Company license number is required for NY dataset sync')
-  }
-
-  const fieldSelect = 'business_name,business_address_1,business_city,business_state,business_zip,county,license_holder_name,license_expiration_date,license_number,license_type'
-  const whereByLicense = `license_number='${escapeSocrataLiteral(normalizedLicense)}'`
-  const lookupUrl = `https://data.ny.gov/resource/yg7h-zjbf.json?$select=${encodeURIComponent(fieldSelect)}&$where=${encodeURIComponent(whereByLicense)}&$limit=5`
-
-  const lookupRes = await fetch(lookupUrl)
-  if (!lookupRes.ok) {
-    throw new Error('Failed to query NY active license dataset')
-  }
-  const lookupRows = await lookupRes.json<NyLicenseRow[]>()
-  if (!Array.isArray(lookupRows) || lookupRows.length === 0) {
-    throw new Error('No NY active record found for the provided company license number')
-  }
-
-  const primary = lookupRows[0]
-  const businessName = (primary.business_name || '').trim()
-  if (!businessName) {
-    throw new Error('NY dataset returned an invalid business profile for this license number')
-  }
-
-  const whereByBusiness = `upper(business_name)=upper('${escapeSocrataLiteral(businessName)}')`
-  const companyUrl = `https://data.ny.gov/resource/yg7h-zjbf.json?$select=${encodeURIComponent(fieldSelect)}&$where=${encodeURIComponent(whereByBusiness)}&$limit=5000`
-
-  const companyRes = await fetch(companyUrl)
-  if (!companyRes.ok) {
-    throw new Error('Failed to load company agent roster from NY dataset')
-  }
-
-  const companyRows = await companyRes.json<NyLicenseRow[]>()
-  const dedup = new Map<string, NyLicenseRow>()
-  for (const row of Array.isArray(companyRows) ? companyRows : []) {
-    const key = (row.license_number || '').trim() || `${row.license_holder_name || ''}|${row.license_type || ''}`
-    if (!key) continue
-    if (!dedup.has(key)) dedup.set(key, row)
-  }
-
-  const agents = Array.from(dedup.values()).sort((a, b) => (a.license_holder_name || '').localeCompare(b.license_holder_name || ''))
-  const syncedAt = new Date().toISOString()
-
-  const payload = {
-    dataset: 'yg7h-zjbf',
-    syncedAt,
-    businessName,
-    businessAddress: {
-      line1: primary.business_address_1 || null,
-      city: primary.business_city || null,
-      state: primary.business_state || null,
-      zip: primary.business_zip || null,
-      county: primary.county || null,
-    },
-    totalAgents: agents.length,
-    truncated: agents.length > 1000,
-    agents: agents.slice(0, 1000).map((row) => ({
-      licenseHolderName: row.license_holder_name || null,
-      licenseNumber: row.license_number || null,
-      licenseType: row.license_type || null,
-      licenseExpirationDate: isoDatePart(row.license_expiration_date),
-    })),
-  }
-
-  await db
-    .prepare(`
-      UPDATE tenants
-      SET
-        company_license_number = ?,
-        company_license_holder_name = ?,
-        company_license_type = ?,
-        company_license_expiration_date = ?,
-        company_license_synced_at = ?,
-        company_agents_json = ?
-      WHERE id = ?
-    `)
-    .bind(
-      normalizedLicense,
-      primary.license_holder_name || null,
-      primary.license_type || null,
-      isoDatePart(primary.license_expiration_date),
-      syncedAt,
-      JSON.stringify(payload),
-      tenantId,
-    )
-    .run()
-
-  const users = await db
-    .prepare('SELECT id, name, email, license_number, role FROM users WHERE tenant_id = ? AND is_active = 1')
-    .bind(tenantId)
-    .all<{ id: string; name: string; email: string; license_number: string | null; role: string }>()
-
-  let matchedUsers = 0
-  const matchedAgentKeys = new Set<string>()
-  const removedUsersList: Array<{ name: string; email: string }> = []
-
-  for (const user of users.results || []) {
-    let matched: NyLicenseRow | undefined
-    const userLic = (user.license_number || '').trim().toUpperCase()
-
-    // 1. Try matching by license number first if on file
-    if (userLic) {
-      matched = agents.find((agent) => (agent.license_number || '').trim().toUpperCase() === userLic)
-    }
-
-    // 2. Fall back to normalized first & last name matching
-    if (!matched) {
-      const userTokens = normalizeName(user.name || '').split(' ').filter(Boolean)
-      if (userTokens.length >= 2) {
-        const first = userTokens[0]
-        const last = userTokens[userTokens.length - 1]
-        matched = agents.find((agent) => {
-          const holder = normalizeName(agent.license_holder_name || '')
-          return holder.includes(first) && holder.includes(last)
-        })
-      }
-    }
-
-    if (matched) {
-      const key = (matched.license_number || '').trim() || `${matched.license_holder_name || ''}|${matched.license_type || ''}`
-      matchedAgentKeys.add(key)
-
-      await db
-        .prepare(`
-          UPDATE users
-          SET
-            license_number = COALESCE(?, license_number),
-            license_state = 'NY',
-            license_expiration_date = COALESCE(?, license_expiration_date),
-            updated_at = datetime('now')
-          WHERE id = ? AND tenant_id = ?
-        `)
-        .bind(
-          matched.license_number || null,
-          isoDatePart(matched.license_expiration_date),
-          user.id,
-          tenantId,
-        )
-        .run()
-
-      matchedUsers += 1
-    } else {
-      // If user is a salesperson or broker (or had a license number entered), they are expected on NY DOS
-      if (['salesperson', 'broker'].includes(user.role) || userLic) {
-        removedUsersList.push({
-          name: user.name || 'Unnamed Agent',
-          email: user.email || '',
-        })
-      }
-    }
-  }
-
-  // Find all state agents who are on the DOS registry but not claimed/matched by any workspace user
-  const autoCreatedList: Array<{ name: string; licenseNumber: string | null }> = []
-  for (const agent of agents) {
-    const key = (agent.license_number || '').trim() || `${agent.license_holder_name || ''}|${agent.license_type || ''}`
-    if (!matchedAgentKeys.has(key)) {
-      autoCreatedList.push({
-        name: agent.license_holder_name || 'Unknown Agent',
-        licenseNumber: agent.license_number || null,
-      })
-    }
-  }
-
-  return {
-    businessName,
-    totalAgents: agents.length,
-    matchedUsers,
-    licenseNumber: normalizedLicense,
-    licenseHolderName: primary.license_holder_name || null,
-    licenseType: primary.license_type || null,
-    licenseExpirationDate: isoDatePart(primary.license_expiration_date),
-    syncedAt,
-    autoCreatedUsers: autoCreatedList.length,
-    autoCreatedList,
-    removedUsersList,
-  }
-}
-
 // ════════════════════════════════════════════════════════════════════════════
 // INVENTORY NORMALIZATION HELPERS
 // ════════════════════════════════════════════════════════════════════════════
@@ -491,13 +332,13 @@ function normalizeInventoryListing(project: any): any {
   if (!project) return null
   const pdata = project.data || {}
 
-  const streetParts = [pdata.streetNumber, pdata.streetName, pdata.streetSuffix].filter(Boolean)
+  const streetParts = [pdata.streetNumber, pdata.streetDirPrefix, pdata.streetName, pdata.streetSuffix, pdata.streetDirSuffix].filter(Boolean)
   const street = streetParts.join(' ').trim()
 
   const listingAgentName = pdata.listAgentFullName || project.agent_name || project.agentName || ''
   const listingAgentEmail = pdata.listAgentEmail || project.agent_email || project.agentEmail || ''
   const listingAgentPhone = pdata.listAgentDirectPhone || pdata.listAgentCellPhone || project.agent_phone || project.agentPhone || ''
-  const listingAgentBrokerage = pdata.listOfficeName || project.brokerage_name || project.brokerage || 'Prime America Real Estate'
+  const listingAgentBrokerage = pdata.listOfficeName || project.brokerage_name || project.brokerage || ''
 
   const access = project.access || {}
   const editToken = access.editToken || pdata.editToken || ''
@@ -509,8 +350,8 @@ function normalizeInventoryListing(project: any): any {
     ? `https://inventory.primeamericarealestate.com/share/invite/${project.id}/${inviteOnlyToken}`
     : ''
 
-  const rawMedia = Array.isArray(project.media) ? project.media : []
-  const normalizedMedia = rawMedia.map((m: any) => {
+  const rawMedia = Array.isArray(project.media) ? project.media : Array.isArray(project.photos) ? project.photos.map((url: string,index: number) => ({id:`photo-${index}`,mediaUrl:url,type:'image'})) : []
+  const normalizedMedia = rawMedia.map((m: any, index: number) => {
     const rawUrl = m.mediaUrl || m.url || m.media_url || ''
     let mediaUrl = rawUrl
     if (rawUrl && typeof rawUrl === 'string') {
@@ -522,6 +363,8 @@ function normalizeInventoryListing(project: any): any {
     return {
       ...m,
       mediaUrl,
+      type: m.type || m.mediaType || null,
+      orderIndex: m.orderIndex ?? m.sortOrder ?? m.sort_order ?? index,
     }
   })
 
@@ -535,20 +378,25 @@ function normalizeInventoryListing(project: any): any {
 
   return {
     id: project.id || '',
-    address: project.name || street || 'Address unavailable',
+    address: street || pdata.fullAddress || project.name || '',
+    unitNumber: typeof pdata.unitNumber === 'string' ? pdata.unitNumber.trim() || null : null,
     city: pdata.city || project.city || '',
     state: pdata.stateOrProvince || project.state || '',
     zip: pdata.postalCode || project.zip || '',
     price: pdata.listPrice ?? project.price ?? null,
-    status: project.status || pdata.listingStatus || 'active',
+    status: project.listingStatus || project.status || pdata.listingStatus || '',
+    publication_status: project.publicationStatus || project.publication_status || null,
+    isArchived: Boolean(project.isArchived || project.is_archived),
+    updatedAt: project.updatedAt || project.updated_at || null,
+    createdAt: project.createdAt || project.created_at || null,
     approval_status: project.approvalStatus || project.approval_status || null,
     type: project.propertyType || pdata.propertyType || pdata.propertySubtype || '',
     propertyType: project.propertyType || pdata.propertyType || pdata.propertySubtype || '',
-    bedrooms: pdata.bedroomsTotal ?? 0,
-    bathrooms: pdata.bathroomsTotalInteger ?? 0,
-    sqft: pdata.livingArea ?? 0,
+    bedrooms: pdata.bedroomsTotal ?? null,
+    bathrooms: pdata.bathroomsTotalInteger ?? pdata.bathroomsFull ?? null,
+    sqft: pdata.livingArea ?? null,
     description: pdata.publicRemarks || pdata.marketingHeadline || project.description || '',
-    heroMediaUrl: heroMediaUrl || normalizedMedia[0]?.mediaUrl || null,
+    heroMediaUrl: heroMediaUrl || normalizedMedia.find((media: any) => media.role !== 'floorplan' && (!media.type || /image|photo/i.test(media.type)))?.mediaUrl || null,
     listingAgentName,
     listingAgentEmail,
     listingAgentPhone,
@@ -558,23 +406,28 @@ function normalizeInventoryListing(project: any): any {
     editToken,
     inviteOnlyToken,
     createdBy: project.createdBy || project.created_by || pdata.createdBy || '',
+    assigned_to: pdata.listAgentUserId || null,
     media: normalizedMedia,
     raw: { data: pdata },
-    lotSize: pdata.lotSizeArea || pdata.lotSizeSquareFeet || pdata.lotSize || 0,
-    yearBuilt: pdata.yearBuilt || 0,
+    lotSize: pdata.lotSizeArea ?? pdata.lotSizeSquareFeet ?? pdata.lotSize ?? null,
+    yearBuilt: pdata.yearBuilt ?? null,
     propertySubtype: pdata.propertySubtype || '',
-    mlsNumber: pdata.mlsNumber || pdata.listingId || '',
+    mlsNumber: project.mlsNumber || pdata.mlsNumber || pdata.listingId || '',
     neighborhood: pdata.neighborhood || pdata.subdivisionName || '',
     county: pdata.county || '',
     mlsAreaMajor: pdata.mlsAreaMajor || '',
     mlsAreaMinor: pdata.mlsAreaMinor || '',
     schoolDistrict: pdata.schoolDistrict || pdata.highSchoolDistrict || '',
     elementarySchool: pdata.elementarySchool || '',
-    middleOrJuniorSchool: pdata.middleOrJuniorSchool || '',
+    middleOrJuniorSchool: pdata.middleOrJuniorSchool || pdata.middleSchool || '',
     highSchool: pdata.highSchool || '',
-    latitude: pdata.latitude || null,
-    longitude: pdata.longitude || null,
-    onMarketDate: pdata.onMarketDate || project.createdAt || null,
+    latitude: pdata.latitude ?? null,
+    longitude: pdata.longitude ?? null,
+    onMarketDate: pdata.onMarketDate || null,
+    propertyDetails: propertyDetails(project.propertyDetails),
+    presentation: getListingPresentation({ ...pdata, price:pdata.listPrice ?? project.price, propertyType:project.propertyType || pdata.propertyType, propertySubtype:pdata.propertySubtype }),
+    virtualTourUrl: pdata.virtualTourURLUnbranded || pdata.virtualTourURLBranded || pdata.virtualTourUrl || pdata.virtualTourURL || null,
+    documents: project.documents || [],
   }
 }
 
@@ -586,6 +439,7 @@ function toPublicListingDto(normalized: any): any {
   return {
     id: normalized.id,
     address: normalized.address,
+    unitNumber: normalized.unitNumber || null,
     city: normalized.city,
     state: normalized.state,
     zip: normalized.zip || null,
@@ -593,17 +447,20 @@ function toPublicListingDto(normalized: any): any {
     status: normalized.status,
     type: normalized.type,
     propertyType: normalized.propertyType,
-    bedrooms: normalized.bedrooms ?? 0,
-    bathrooms: normalized.bathrooms ?? 0,
-    sqft: normalized.sqft ?? 0,
+    bedrooms: normalized.bedrooms ?? null,
+    bathrooms: normalized.bathrooms ?? null,
+    sqft: normalized.sqft ?? null,
     description: normalized.description || '',
+    presentation: normalized.presentation,
+    ...(normalized.propertyDetails?.length ? { propertyDetails: normalized.propertyDetails } : {}),
+    virtualTourUrl: normalized.virtualTourUrl || null,
     heroMediaUrl: normalized.heroMediaUrl || null,
     listingAgentName: normalized.listingAgentName || null,
     listingAgentEmail: normalized.listingAgentEmail || null,
     listingAgentPhone: normalized.listingAgentPhone || null,
     listingAgentBrokerage: normalized.listingAgentBrokerage || null,
-    lotSize: normalized.lotSize ?? 0,
-    yearBuilt: normalized.yearBuilt ?? 0,
+    lotSize: normalized.lotSize ?? null,
+    yearBuilt: normalized.yearBuilt ?? null,
     propertySubtype: normalized.propertySubtype || '',
     mlsNumber: normalized.mlsNumber || '',
     neighborhood: normalized.neighborhood || '',
@@ -623,6 +480,8 @@ function toPublicListingDto(normalized: any): any {
       caption: m.caption || '',
       orderIndex: m.orderIndex ?? 0,
       type: m.type || 'image',
+      ...(m.role ? { role: m.role } : {}),
+      ...(m.width && m.height ? { width: m.width, height: m.height } : {}),
     })),
   }
 }
@@ -630,16 +489,55 @@ function toPublicListingDto(normalized: any): any {
 // ─── Workspace Internal Listing DTO ──────────────────────────────────────────
 // Includes authenticated workspace fields (createdBy, scoped edit links, etc.)
 
-function toWorkspaceListingDto(normalized: any): any {
+function toWorkspaceListingDto(normalized: any, origin?: string): any {
   if (!normalized) return null
   return {
-    ...toPublicListingDto(normalized),
+    ...listingMediaURLs(toPublicListingDto(normalized), origin),
     approval_status: normalized.approval_status,
+    publication_status: normalized.publication_status,
+    isArchived: normalized.isArchived,
+    updatedAt: normalized.updatedAt,
+    createdAt: normalized.createdAt,
+    documents: normalized.documents,
     createdBy: normalized.createdBy || null,
+    assigned_to: normalized.assigned_to,
     editUrl: normalized.editUrl || null,
     readOnlyUrl: normalized.readOnlyUrl || null,
     editToken: normalized.editToken || null,
     inviteOnlyToken: normalized.inviteOnlyToken || null,
+  }
+}
+
+async function searchInventoryListings(env: Env, session: { userId: string; tenantId: string; role: string }, q: string) {
+  if (!(await can(session.userId, session.role, 'listings', 'read', env.DB))) return []
+
+  try {
+    const user = await env.DB.prepare('SELECT email FROM users WHERE id = ? AND tenant_id = ?')
+      .bind(session.userId, session.tenantId).first<{ email: string | null }>()
+    const target = new URL('/api/listings', env.INVENTORY_WORKER_URL)
+    target.search = new URLSearchParams({ directory: '1', summary: 'search', view: 'all', status: 'all', q, limit: '5' }).toString()
+    const response = await fetch(target.toString(), {
+      headers: {
+        Authorization: `Bearer ${env.INTERNAL_API_SECRET}`,
+        'X-User-Id': session.userId,
+        'X-Tenant-Id': session.tenantId,
+        'X-User-Role': session.role,
+        'X-User-Email': (user?.email || '').replace(/[\r\n]/g, ''),
+      },
+      cf: { cacheTtl: 0 },
+    })
+    if (!response.ok) throw new Error(`Inventory returned ${response.status}`)
+    const data = await response.json<{ summary?: string; listings?: unknown[] }>()
+    if (data.summary !== 'search' || !Array.isArray(data.listings)) {
+      throw new Error('Inventory did not return listing search results')
+    }
+    return data.listings.slice(0, 5).map(project => {
+      const { id, address, unitNumber, city, state, price, status, isArchived } = normalizeInventoryListing(project)
+      return { id, address, unitNumber, city, state, price, status, isArchived }
+    })
+  } catch (error) {
+    console.error('Listings search failed', error)
+    return []
   }
 }
 
@@ -655,7 +553,7 @@ async function fetchPublicListing(listingId: string, env: Env): Promise<any | nu
   try {
     const proxyHeaders = { Authorization: `Bearer ${env.INTERNAL_API_SECRET}` }
     const response = await fetch(
-      `${env.INVENTORY_WORKER_URL}/api/external/listings?id=${encodeURIComponent(listingId)}&limit=1`,
+      `${env.INVENTORY_WORKER_URL}/api/external/listings?id=${encodeURIComponent(listingId)}&limit=1&status=all`,
       {
       headers: proxyHeaders,
       }
@@ -711,6 +609,11 @@ async function fetchInternalListing(listingId: string, tenantId: string, env: En
   }
 }
 
+function listingLinkDependencies(env: Env, mediaOrigin?: string): ListingLinkDependencies {
+  return { db: env.DB, mediaOrigin, internal: (id, tenant) => fetchInternalListing(id, tenant, env),
+    public: (id) => fetchPublicListing(id, env), invite: (id, token) => fetchInviteListing(id, token, env) }
+}
+
 // ════════════════════════════════════════════════════════════════════════════
 // MAIN FETCH HANDLER
 // ════════════════════════════════════════════════════════════════════════════
@@ -718,11 +621,37 @@ async function fetchInternalListing(listingId: string, tenantId: string, env: En
 export default {
   async scheduled(_event: unknown, env: Env, ctx: ExecutionContext) {
     ctx.waitUntil(deliverNotificationEmails(env))
+    ctx.waitUntil(deliverLeadEmails(env))
+    ctx.waitUntil(runScheduledKbMaintenance(env.DB))
+    if (getConnectConfig(env)) {
+      ctx.waitUntil(expireConnectCredentials(env.DB).catch(() => console.warn('connect_expiry_cleanup_failed')))
+    }
   },
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url)
     const path = url.pathname
     const origin = request.headers.get('Origin') ?? ''
+    const connect = getConnectConfig(env)
+    if (connect && isConnectRequest(url, connect)) {
+      return connectPortal(request, env, connect, ctx, async asset => {
+        try {
+          return await getAssetFromKV(
+            { request: new Request(new URL(asset, url.origin), { method: request.method }), waitUntil: ctx.waitUntil.bind(ctx) },
+            { ASSET_NAMESPACE: env.__STATIC_CONTENT, ASSET_MANIFEST: assetManifest },
+          )
+        } catch (error) {
+          if (error instanceof NotFoundError) return new Response('Connect asset unavailable.', { status: 404 })
+          throw error
+        }
+      })
+    }
+    if (path.startsWith('/api/connect/')) {
+      const response = connect ? await workspaceConnect(request, env, connect) : err('Connect is unavailable.', 404)
+      const headers = new Headers(response.headers)
+      headers.set('Cache-Control', 'private, no-store')
+      headers.set('Referrer-Policy', 'no-referrer')
+      return new Response(response.body, { status: response.status, headers })
+    }
     // Cookie-authenticated mutations must originate from this application.
     if (!['GET','HEAD','OPTIONS'].includes(request.method) && request.headers.get('Cookie')?.includes('re_session=')) {
       const trustedOrigins = [url.origin,'https://workspace.primeamericany.com','https://inside.primeamericarealestate.com','https://inventory.primeamericarealestate.com','https://openhouse.primeamericarealestate.com']
@@ -738,12 +667,24 @@ export default {
     // ── API Routes ───────────────────────────────────────────────────────────
     if (path.startsWith('/api/')) {
       try {
-        return await handleApi(request, env, path, url, ctx)
+        const response = await handleApi(request, env, path, url, ctx)
+        if (response.status !== 101 && /^\/api\/(?:listings(?:\/|$)|public\/(?:listings|listing-context|listing-links)(?:\/|$))/.test(path)) {
+          const headers = new Headers(response.headers)
+          headers.set('Cache-Control','no-store')
+          return new Response(response.body,{status:response.status,statusText:response.statusText,headers})
+        }
+        return response
       } catch (e) {
         if (e instanceof Response) return e
+        if (e instanceof RosterSyncError) return err(e.message, 503)
         console.error('Worker error:', e)
         return err('Internal server error', 500)
       }
+    }
+
+    // ── Public Shareable Campaign Media Cards (/m/:token) ───────────────────
+    if (path.startsWith('/m/')) {
+      return handlePublicCampaignMedia(request, env.DB, env.ASSETS_BUCKET, path, url)
     }
 
     // ── Static Frontend ──────────────────────────────────────────────────────
@@ -763,35 +704,42 @@ export default {
           )
 
           // Dynamic Server-Side OpenGraph & Twitter Card Injection for Listings
-          const listingMatch = path.match(/^\/(?:public|inventory)\/listings\/([^/]+)/) || path.match(/^\/p\/([^/]+)/)
-          if (listingMatch && request.method === 'GET') {
-            const listingId = listingMatch[1]
+          const shortMatch = path.match(/^\/(p|s)\/([^/]+)$/)
+          const publicPage = isPublicListingView(path, url.search)
+          const endpoint = publicPage ? listingContextURL(path, url.search) : null
+          if (endpoint && request.method === 'GET') {
             const inviteToken = url.searchParams.get('inviteToken') || ''
-            const listing = inviteToken
-              ? await fetchInviteListing(listingId, inviteToken, env)
-              : await fetchPublicListing(listingId, env)
+            const tenant = await resolveTenantForHostname(url.hostname, env.DB)
+            const deps = listingLinkDependencies(env, url.origin)
+            let context = tenant && shortMatch ? await resolveListingLink(deps, tenant, shortMatch[1], shortMatch[2]) : null
+            if (!context && tenant && shortMatch?.[1] !== 's') {
+              const legacyId = shortMatch?.[2] || path.match(/^\/(?:public|inventory)\/listings\/([^/]+)/)?.[1]
+              if (legacyId) context = await resolveLegacyListingLink(deps, tenant, legacyId, inviteToken, url.searchParams.get('sharedBy') || '')
+            }
+            const short = shortMatch ? context : null
+            const listing = context?.listing
             if (listing) {
               const html = await res.text()
-              const title = `${listing.price ? '$' + Number(listing.price).toLocaleString() + ' — ' : ''}${listing.address} | Prime America Real Estate`
+              const title = [listing.price ? '$' + Number(listing.price).toLocaleString() : '', listing.address, listing.listingAgentBrokerage].filter(Boolean).join(' | ')
               const streetClean = (listing.address || '').replace(/,\s*(?:USA|United States)$/i, '')
               const specs = [
                 listing.bedrooms ? `${listing.bedrooms} Beds` : null,
                 listing.bathrooms ? `${listing.bathrooms} Baths` : null,
                 listing.sqft ? `${Number(listing.sqft).toLocaleString()} SqFt` : null,
-                listing.propertyType || 'Real Estate'
+                listing.propertyType || null
               ].filter(Boolean).join(' • ')
 
-              const description = `${specs}. ${listing.description ? listing.description.replace(/\s+/g, ' ').slice(0, 200) : 'Explore high-resolution photos, 3D tour, neighborhood amenities, and local market details on Prime America Real Estate.'}`
+              const description = [specs,listing.description?.replace(/\s+/g,' ').slice(0,200)].filter(Boolean).join('. ')
 
               let heroImg = listing.heroMediaUrl || ''
               if (heroImg && !heroImg.startsWith('http://') && !heroImg.startsWith('https://')) {
-                heroImg = `https://inventory.primeamericarealestate.com${heroImg.startsWith('/') ? '' : '/'}${heroImg}`
+                heroImg = new URL(heroImg, url.origin).href
               }
               if (!heroImg) {
                 heroImg = `${url.origin}/prime-america-seal.png`
               }
 
-              const canonicalUrl = `${url.origin}/public/listings/${listing.id}/${slugify(listing.address || '')}`
+              const canonicalUrl = short ? `${url.origin}${path}` : `${url.origin}/public/listings/${listing.id}/${slugify(listing.address || '')}`
 
               const socialUrl = new URL(canonicalUrl)
               if (url.searchParams.get('sharedBy')) socialUrl.searchParams.set('sharedBy', url.searchParams.get('sharedBy')!)
@@ -801,6 +749,7 @@ export default {
 
               const metaTags = `
     <title>${escapeAttr(title)}</title>
+    ${short?.private || inviteToken ? '<meta name="robots" content="noindex, nofollow">' : ''}
     <meta name="description" content="${escapeAttr(description)}">
     <link rel="canonical" href="${escapeAttr(canonicalUrl)}">
     <!-- OpenGraph / Social Rich Previews -->
@@ -821,25 +770,27 @@ export default {
     {
       "@context": "https://schema.org",
       "@type": "RealEstateListing",
-      "name": ${JSON.stringify(title)},
-      "description": ${JSON.stringify(description)},
-      "image": ${JSON.stringify(heroImg)},
-      "url": ${JSON.stringify(canonicalUrl)},
+      "name": ${JSON.stringify(title).replace(/</g, '\\u003c')},
+      "description": ${JSON.stringify(description).replace(/</g, '\\u003c')},
+      "image": ${JSON.stringify(heroImg).replace(/</g, '\\u003c')},
+      "url": ${JSON.stringify(canonicalUrl).replace(/</g, '\\u003c')},
       "offers": {
         "@type": "Offer",
-        "price": ${listing.price || 0},
+        "price": ${Number(listing.price) || 0},
         "priceCurrency": "USD"
       }
     }
     </script>`
 
-              const injectedHtml = html.replace(/<title>.*?<\/title>/i, metaTags)
+              const boot = listingBootHTML(endpoint, path + url.search, context)
+              const preload = heroImg ? `<link rel="preload" as="image" href="${escapeAttr(listingImageURL(heroImg, 1280))}" fetchpriority="high">` : ''
+              const injectedHtml = html.replace(/<title>.*?<\/title>/i, metaTags).replace('</head>', publicListingAssetHints + preload + boot + '</head>')
 
               return new Response(injectedHtml, {
                 status: 200,
                 headers: {
                   'Content-Type': 'text/html; charset=utf-8',
-                  'Cache-Control': 'public, max-age=1800, s-maxage=86400, stale-while-revalidate=86400',
+                  'Cache-Control': 'no-store',
                 },
               })
             }
@@ -862,11 +813,39 @@ export default {
 async function handleApi(request: Request, env: Env, path: string, url: URL, ctx: ExecutionContext): Promise<Response> {
   const method = request.method
 
+  if (path === '/api/internal/listing-agent') return listingAgentService(request,env)
+
+  if (['/api/internal/listing-change','/api/internal/listing-live','/api/listings/live','/api/public/listings/live'].includes(path))
+    return listingLiveRoute(request, env, async source => {
+      const target = new URL(source, url.origin)
+      const response = await handleApi(new Request(target),env,target.pathname,target,ctx)
+      if (!response.ok) return null
+      const body: any = await response.json()
+      return typeof body.data?.listing?.id === 'string' ? body.data.listing.id : null
+    })
+
   if (path.startsWith('/api/pilot/') || path === '/api/user/notification-preferences') {
     const session = await requireAuth(request, env.JWT_SECRET, env.DB)
     const response = await launchRoutes(request, env, session)
     if (request.method === 'POST' && response?.ok) ctx.waitUntil(deliverNotificationEmails(env))
     return response || err('Not found',404)
+  }
+
+  if (path === '/api/app-release' && method === 'GET') {
+    const key = assetManifest['app-release.json']
+    const release = key ? appRelease(await env.__STATIC_CONTENT.get(key, 'json')) : null
+    if (!release) return err('Release information unavailable', 503)
+    return json(release, 200, { 'Cache-Control': 'no-store' })
+  }
+
+  const displayFormatsMatch = path.match(/^\/api\/public\/workspace-date-time\/([a-zA-Z0-9_-]+)$/)
+  if (displayFormatsMatch && method === 'GET') {
+    const tenant = await getTenant(env.DB, displayFormatsMatch[1])
+    if (!tenant) return err('Workspace not found', 404)
+    return ok({
+      dateFormat: tenant.date_format ?? 'MM/DD/YYYY',
+      timeFormat: tenant.time_format ?? '12-hour',
+    }, { 'Cache-Control': 'no-store' })
   }
 
   if (path === '/api/health') {
@@ -886,10 +865,14 @@ async function handleApi(request: Request, env: Env, path: string, url: URL, ctx
     const appId = url.searchParams.get('app') || ''
     const returnTo = url.searchParams.get('return_to') || '/'
 
+    // Prime America KB is now hosted natively inside RE Workspace (/resources/kb).
+    if (appId === 'prime-america-kb' || appId === 'kb' || appId === 'cabinet' || appId === 'company-brain') {
+      return Response.redirect(new URL('/resources/kb', url.origin).toString(), 302)
+    }
+
     // Map known apps to their target URLs (logical app IDs only)
     const appUrls: Record<string, string> = {
-      'prime-america-kb': 'https://prime-america-kb.lama-4db.workers.dev/hub/',
-      'academy': 'https://primeamerica.theceshop.com/real-estate/',
+      'academy': 'https://nyceacademy.com/',
       'inventory': 'https://inventory.primeamericarealestate.com',
       'listing-input': 'https://inventory.primeamericarealestate.com',
       'openhouse': 'https://openhouse.primeamericarealestate.com',
@@ -1015,12 +998,47 @@ async function handleApi(request: Request, env: Env, path: string, url: URL, ctx
     })
   }
 
+  const publicContextMatch = path.match(/^\/api\/public\/listing-context\/([^/]+)$/)
+  if (publicContextMatch && method === 'GET') {
+    const tenant = await resolveTenantForHostname(url.hostname, env.DB)
+    if (!tenant) return err('Unknown workspace', 404)
+    const context = await resolveLegacyListingLink(listingLinkDependencies(env, url.origin), tenant, publicContextMatch[1],
+      url.searchParams.get('inviteToken') || '', url.searchParams.get('sharedBy') || '')
+    return context ? ok(context, { 'Cache-Control': 'no-store' }) : err('Listing unavailable', 404)
+  }
+
+  const publicLinkMatch = path.match(/^\/api\/public\/listing-links\/(p|s)\/([^/]+)$/)
+  if (publicLinkMatch && method === 'GET') {
+    const tenant = await resolveTenantForHostname(url.hostname, env.DB)
+    if (!tenant) return err('Unknown workspace', 404)
+    let result = await resolveListingLink(listingLinkDependencies(env, url.origin), tenant, publicLinkMatch[1], publicLinkMatch[2])
+    // /p/:listingId was already shared before aliases existed. Keep those URLs working.
+    if (!result && publicLinkMatch[1] === 'p') {
+      result = await resolveLegacyListingLink(listingLinkDependencies(env, url.origin), tenant, publicLinkMatch[2],
+        url.searchParams.get('inviteToken') || '', url.searchParams.get('sharedBy') || '')
+    }
+    return result ? json({ success: true, data: result }, 200, { 'Cache-Control': 'no-store' }) : err('Listing link is unavailable', 404)
+  }
+  const publicBrandMatch = path.match(/^\/api\/public\/listings\/([^/]+)\/presentation$/)
+  if (publicBrandMatch && method === 'GET') {
+    const tenant = await resolveTenantForHostname(url.hostname, env.DB)
+    if (!tenant) return err('Unknown workspace', 404)
+    const id = publicBrandMatch[1]
+    const token = url.searchParams.get('inviteToken') || ''
+    const published = token ? await fetchInviteListing(id, token, env) : await fetchPublicListing(id, env)
+    if (!published) return err('Listing not found', 404)
+    const raw = await fetchInternalListing(id, tenant.id, env)
+    if (raw?.tenantId !== tenant.id) return err('Listing not found', 404)
+    return ok(await listingBranding(listingLinkDependencies(env, url.origin), tenant, raw))
+  }
+
   // ── Public Lead Submission ────────────────────────────────────────────────
   if (path === '/api/public/lead' && method === 'POST') {
     const body = await request.json<{
       listingId: string
       inquiryId?: string
       sharedBy?: string
+      shareCode?: string
       first_name: string
       last_name: string
       email: string
@@ -1036,27 +1054,44 @@ async function handleApi(request: Request, env: Env, path: string, url: URL, ctx
     if(!publicTenant)return err('Unknown workspace tenant',404)
     const listing = await fetchInternalListing(body.listingId, publicTenant.id, env)
     const tenantId = typeof listing?.tenantId === 'string' ? listing.tenantId : ''
-    const agentId = typeof listing?.data?.listAgentUserId === 'string'
-      ? listing.data.listAgentUserId
-      : typeof listing?.createdBy === 'string' ? listing.createdBy : ''
-    if (!tenantId || tenantId !== publicTenant.id || !agentId) return err('Listing attribution is incomplete', 409)
+    const agentId = await listingAgentId(env.DB, publicTenant.id, listing)
+    if (!tenantId || tenantId !== publicTenant.id) return err('Listing attribution is incomplete', 409)
 
-    const sharedBy = typeof body.sharedBy === 'string' ? body.sharedBy : ''
-    const assignee = sharedBy || agentId
-    const member = await env.DB.prepare("SELECT id FROM users WHERE id=? AND tenant_id=? AND is_active=1 AND role IN ('salesperson','broker','admin')").bind(assignee,tenantId).first()
-    if (!member) return err('This agent link is no longer available. Please contact the brokerage.',409)
+    let sharedBy = typeof body.sharedBy === 'string' ? body.sharedBy : ''
+    if (body.shareCode) {
+      const parts = typeof body.shareCode === 'string' ? body.shareCode.split('/') : []
+      const resolved = parts.length === 2 ? await resolveListingLink(listingLinkDependencies(env, url.origin), publicTenant, parts[0], parts[1]) : null
+      if (!resolved || resolved.listing.id !== body.listingId) return err('This listing link is no longer available', 409)
+      sharedBy = resolved.sharedBy || ''
+    }
+    const assignment = await resolveLeadAssignment(env.DB, tenantId, sharedBy || agentId)
+    if (sharedBy && assignment.kind !== 'agent') return err('This agent link is no longer available. Please use the brokerage listing link.', 409)
+    const assignee = assignment.id
     if(body.inquiryId && !/^[a-zA-Z0-9_-]{1,80}$/.test(body.inquiryId)) return err('Invalid inquiry reference')
     if(body.email.length>254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body.email) || (body.notes?.length || 0)>4000 || body.first_name.length>100 || body.last_name.length>100) return err('Please check your contact details')
     const inquiryId = body.inquiryId || crypto.randomUUID()
     const consentCapturedAt = new Date().toISOString()
-    const payload = {sourceId:inquiryId,listingId:body.listingId,assignedTo:assignee,firstName:body.first_name.trim(),lastName:body.last_name.trim(),email:body.email.trim(),phone:body.phone?.trim() || null,notes:body.notes || 'Public listing inquiry',consentStatus:body.marketingConsent?'property_and_marketing':'property_contact_only',consentCapturedAt,occurredAt:consentCapturedAt,metadata:{channel:'public_listing_page',sharedBy:sharedBy || null}}
-    await env.DB.prepare(`INSERT OR IGNORE INTO listing_lead_intakes(tenant_id,id,listing_id,assigned_to,payload_json) VALUES(?,?,?,?,?)`).bind(tenantId,inquiryId,body.listingId,assignee,JSON.stringify(payload)).run()
+    const normalizedListing = normalizeInventoryListing(listing)
+    const listingAddress = [getListingStreet(normalizedListing), getListingPlace(normalizedListing)].filter(Boolean).join(', ')
+    const listingAgent = Object.fromEntries(Object.entries(listing.data || {}).filter(([key]) => ['listAgentUserId','listAgentFullName','listAgentEmail','listAgentStateLicense'].includes(key)))
+    const payload = {sourceId:inquiryId,listingId:body.listingId,listingAddress,assignedTo:assignee,firstName:body.first_name.trim(),lastName:body.last_name.trim(),email:body.email.trim(),phone:body.phone?.trim() || null,notes:body.notes || 'Public listing inquiry',consentStatus:body.marketingConsent?'property_and_marketing':'property_contact_only',consentCapturedAt,occurredAt:consentCapturedAt,metadata:{channel:'public_listing_page',sharedBy:sharedBy || null,assignment:assignment.kind,listingAgent}}
+    // Persist email delivery alongside the intake so a CRM outage cannot lose the alert.
+    const existingIntake = await env.DB.prepare('SELECT * FROM listing_lead_intakes WHERE tenant_id=? AND id=?').bind(tenantId,inquiryId).first<Intake>()
+    if (!existingIntake) {
+      const newIntake: Intake = {tenant_id: tenantId, id: inquiryId, listing_id: body.listingId, assigned_to: assignee, payload_json: JSON.stringify(payload), status: 'pending', contact_id: null}
+      const emails = await leadEmailStatements(env.DB, newIntake, {...listing, address: listingAddress}, env.APP_BASE_URL)
+      await env.DB.batch([
+        env.DB.prepare(`INSERT OR IGNORE INTO listing_lead_intakes(tenant_id,id,listing_id,assigned_to,payload_json) VALUES(?,?,?,?,?)`).bind(tenantId,inquiryId,body.listingId,assignee,JSON.stringify(payload)),
+        ...emails,
+      ])
+    }
     const intake = await env.DB.prepare('SELECT * FROM listing_lead_intakes WHERE tenant_id=? AND id=?').bind(tenantId,inquiryId).first<Intake>()
-    if(!intake || intake.assigned_to!==assignee || intake.listing_id!==body.listingId) return err('Inquiry reference is already in use',409)
+    if(!intake || intake.listing_id!==body.listingId) return err('Inquiry reference is already in use',409)
     try { await processIntake(env,intake,url.origin) } catch {
       await env.DB.prepare("UPDATE listing_lead_intakes SET status='failed',updated_at=datetime('now') WHERE tenant_id=? AND id=? AND status!='delivered'").bind(tenantId,inquiryId).run()
     }
     ctx.waitUntil(deliverNotificationEmails(env))
+    ctx.waitUntil(deliverLeadEmails(env))
     // Never disclose whether this prospect exists in another agent's CRM.
     return ok({success:true,inquiryId,message:'Your inquiry was received. Our team will follow up.'})
   }
@@ -1064,7 +1099,13 @@ async function handleApi(request: Request, env: Env, path: string, url: URL, ctx
   // GET /api/public/listings
   if (path === '/api/public/listings' && method === 'GET') {
     try {
-      const response = await fetch(`${env.INVENTORY_WORKER_URL}/api/external/listings`, {
+      const tenant = await resolveTenantForHostname(url.hostname,env.DB)
+      if (!tenant?.id) return err('Unknown workspace tenant',404)
+      const requestedLimit = Number(url.searchParams.get('limit'))
+      const feedQuery = new URLSearchParams({tenant_id:tenant.id})
+      if (url.searchParams.has('limit') && Number.isSafeInteger(requestedLimit) && requestedLimit > 0) feedQuery.set('limit',String(Math.min(requestedLimit,50)))
+      const suffix = `?${feedQuery}`
+      const response = await fetch(`${env.INVENTORY_WORKER_URL}/api/external/listings${suffix}`, {
         headers: { Authorization: `Bearer ${env.INTERNAL_API_SECRET}` },
       })
       if (!response.ok) {
@@ -1075,7 +1116,7 @@ async function handleApi(request: Request, env: Env, path: string, url: URL, ctx
       const normalized = Array.isArray(listings)
         ? listings.map(normalizeInventoryListing).filter(Boolean)
         : []
-      return ok(normalized.map(toPublicListingDto).filter(Boolean))
+      return ok(normalized.map(listing => listingMediaURLs(toPublicListingDto(listing), url.origin)).filter(Boolean), { 'Cache-Control': 'no-store' })
     } catch (e: any) {
       console.error('Failed to load public listings:', e)
       return err('Failed to load listings', 500)
@@ -1092,7 +1133,7 @@ async function handleApi(request: Request, env: Env, path: string, url: URL, ctx
         ? await fetchInviteListing(listingId, inviteToken, env)
         : await fetchPublicListing(listingId, env)
       if (listing) {
-        return ok(listing)
+        return ok(listingMediaURLs(listing, url.origin, '', inviteToken), { 'Cache-Control': 'no-store' })
       }
       return err('Listing not found', 404)
     } catch (e: any) {
@@ -1101,26 +1142,7 @@ async function handleApi(request: Request, env: Env, path: string, url: URL, ctx
     }
   }
 
-  // ── Media Proxy — /api/media/* ──────────────────────────────────────────────
-  if (path.startsWith('/api/media/')) {
-    try {
-      const targetUrl = new URL(path + (url.search || ''), env.INVENTORY_WORKER_URL)
-      const proxyRes = await fetch(targetUrl.toString(), {
-        method: request.method,
-        headers: {
-          Authorization: `Bearer ${env.INTERNAL_API_SECRET}`,
-        },
-      })
-      const headers = new Headers(proxyRes.headers)
-      headers.set('Access-Control-Allow-Origin', '*')
-      return new Response(proxyRes.body, {
-        status: proxyRes.status,
-        headers,
-      })
-    } catch (e: any) {
-      return err('Media not found', 404)
-    }
-  }
+  if (path.startsWith('/api/media/')) return listingMediaResponse(request, env)
 
   // ── Hyper-Local Amenities Edge Proxy with Cache — GET /api/amenities ────────
   if ((path === '/api/amenities' || path === '/api/public/amenities') && method === 'GET') {
@@ -1274,6 +1296,16 @@ async function handleApi(request: Request, env: Env, path: string, url: URL, ctx
   const publicMapSettingsMatch = path.match(/^\/api\/public\/listings\/([^/]+)\/map-settings$/)
   if (publicMapSettingsMatch && method === 'GET') {
     const listingId = publicMapSettingsMatch[1]
+    const token = url.searchParams.get('inviteToken') || ''
+    const shareCode = url.searchParams.get('shareCode')
+    let published
+    if (shareCode) {
+      const tenant = await resolveTenantForHostname(url.hostname, env.DB)
+      const parts = shareCode.split('/')
+      const resolved = tenant && parts.length === 2 ? await resolveListingLink(listingLinkDependencies(env, url.origin), tenant, parts[0], parts[1]) : null
+      published = resolved?.listing.id === listingId ? resolved.listing : null
+    } else published = token ? await fetchInviteListing(listingId,token,env) : await fetchPublicListing(listingId,env)
+    if (!published) return err('Listing unavailable',404)
     try {
       const settings = await env.DB.prepare('SELECT lat, lng, categories FROM listing_map_settings WHERE listing_id = ?')
         .bind(listingId)
@@ -1639,7 +1671,7 @@ async function handleApi(request: Request, env: Env, path: string, url: URL, ctx
       .first()
 
     return json(
-      { success: true, data: { user: safeUser(user), permissions, tenant: tenant ?? null } },
+      { success: true, data: { user: { ...safeUser(user), directoryEnabled: await directoryVisible(env, user, permissions) }, permissions, tenant: tenant ?? null } },
       200,
       { 'Set-Cookie': setSessionCookie(jwt) },
     )
@@ -1685,7 +1717,7 @@ async function handleApi(request: Request, env: Env, path: string, url: URL, ctx
     const tenant = await getTenant(env.DB, user.tenant_id)
 
     return ok({
-      user: safeUser(user),
+      user: { ...safeUser(user), directoryEnabled: !session.impersonatedBy && await directoryVisible(env, user, permissions) },
       permissions,
       tenant,
       impersonating: session.impersonatedBy
@@ -1872,6 +1904,100 @@ async function handleApi(request: Request, env: Env, path: string, url: URL, ctx
     return ok({ success: true })
   }
 
+  // GET /api/user/dashboard-preferences — fetch synced dashboard layout & pinned apps
+  if (path === '/api/user/dashboard-preferences' && method === 'GET') {
+    const session = await getSession(request, env.JWT_SECRET, env.DB)
+    if (!session) return authError()
+
+    const row = await env.DB
+      .prepare('SELECT display_prefs FROM user_settings WHERE user_id = ?')
+      .bind(session.userId)
+      .first<{ display_prefs: string }>()
+
+    let dashboardLayout: unknown = null
+    let pinnedApps: string[] | null = null
+    if (row && row.display_prefs) {
+      try {
+        const parsed = JSON.parse(row.display_prefs)
+        if (parsed && typeof parsed === 'object') {
+          if (parsed.dashboardLayout && typeof parsed.dashboardLayout === 'object') {
+            dashboardLayout = parsed.dashboardLayout
+          }
+          if (Array.isArray(parsed.pinnedApps)) {
+            pinnedApps = parsed.pinnedApps.filter((id: unknown): id is string => typeof id === 'string' && id.trim().length > 0)
+          }
+        }
+      } catch (e) {
+        console.error('Error parsing dashboard display_prefs:', e)
+      }
+    }
+
+    return ok({ dashboardLayout, pinnedApps })
+  }
+
+  // PUT /api/user/dashboard-preferences — persist dashboard layout & pinned apps across devices
+  if (path === '/api/user/dashboard-preferences' && method === 'PUT') {
+    const session = await getSession(request, env.JWT_SECRET, env.DB)
+    if (!session) return authError()
+
+    const body = await request.json<{ dashboardLayout?: unknown; pinnedApps?: unknown }>()
+
+    const row = await env.DB
+      .prepare('SELECT display_prefs FROM user_settings WHERE user_id = ?')
+      .bind(session.userId)
+      .first<{ display_prefs: string }>()
+
+    let displayPrefsObj: Record<string, unknown> = {}
+    if (row && row.display_prefs) {
+      try {
+        const parsed = JSON.parse(row.display_prefs)
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          displayPrefsObj = parsed
+        }
+      } catch {
+        displayPrefsObj = {}
+      }
+    }
+
+    if ('dashboardLayout' in body) {
+      if (body.dashboardLayout === null) {
+        delete displayPrefsObj.dashboardLayout
+      } else if (body.dashboardLayout && typeof body.dashboardLayout === 'object' && !Array.isArray(body.dashboardLayout)) {
+        displayPrefsObj.dashboardLayout = body.dashboardLayout
+      }
+    }
+
+    if ('pinnedApps' in body) {
+      if (body.pinnedApps === null) {
+        delete displayPrefsObj.pinnedApps
+      } else if (Array.isArray(body.pinnedApps)) {
+        displayPrefsObj.pinnedApps = Array.from(
+          new Set(
+            body.pinnedApps
+              .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+              .map((id) => id.trim()),
+          ),
+        ).slice(0, 24)
+      }
+    }
+
+    await env.DB
+      .prepare(`
+        INSERT INTO user_settings (user_id, display_prefs, updated_at)
+        VALUES (?, ?, datetime('now'))
+        ON CONFLICT(user_id) DO UPDATE SET
+          display_prefs = excluded.display_prefs,
+          updated_at = datetime('now')
+      `)
+      .bind(session.userId, JSON.stringify(displayPrefsObj))
+      .run()
+
+    return ok({
+      dashboardLayout: displayPrefsObj.dashboardLayout ?? null,
+      pinnedApps: Array.isArray(displayPrefsObj.pinnedApps) ? displayPrefsObj.pinnedApps : null,
+    })
+  }
+
 
   // POST /api/auth/avatar
   if (path === '/api/auth/avatar' && method === 'POST') {
@@ -2023,7 +2149,21 @@ async function handleApi(request: Request, env: Env, path: string, url: URL, ctx
     const invite = await env.DB
       .prepare(`SELECT * FROM invitations WHERE token = ? AND accepted_at IS NULL AND expires_at > datetime('now')`)
       .bind(token)
-      .first<{ id: string; tenant_id: string; email: string; role: string; invited_by: string; name: string | null }>()
+      .first<{
+        id: string
+        tenant_id: string
+        email: string
+        role: string
+        invited_by: string
+        name: string | null
+        prospect_id?: string | null
+        target_office_id?: string | null
+        target_team_id?: string | null
+        target_career_tier?: string | null
+        license_number?: string | null
+        license_type?: string | null
+        license_expiration_date?: string | null
+      }>()
 
     if (!invite) return err('Invalid or expired invitation link', 400)
 
@@ -2050,6 +2190,8 @@ async function handleApi(request: Request, env: Env, path: string, url: URL, ctx
       .prepare('UPDATE invitations SET accepted_at = datetime(\'now\') WHERE id = ?')
       .bind(invite.id)
       .run()
+
+    await hydrateAcceptedInvitation(env.DB, id, invite)
 
     // Auto-login
     const jwt = await signJWT(
@@ -2095,8 +2237,8 @@ async function handleApi(request: Request, env: Env, path: string, url: URL, ctx
     const user = await env.DB.prepare('SELECT role FROM users WHERE id=? AND tenant_id=? AND is_active=1')
       .bind(session.userId,session.tenantId).first<{role:string}>()
     if (!user) return err('Account access revoked',403)
-    const contacts = await can(session.userId,user.role,'crm','read',env.DB) ? await env.DB.prepare(`SELECT id,first_name,last_name,email,phone,updated_at FROM contacts
-      WHERE tenant_id=? AND assigned_to=? AND is_active=1 ORDER BY updated_at DESC LIMIT 30`).bind(session.tenantId,session.userId).all() : {results:[]}
+    // Business contacts must remain revocable. Leave the existing response shape intact.
+    const contacts = {results:[]}
     const tasks = await can(session.userId,user.role,'transactions','read',env.DB) ? await env.DB.prepare(`SELECT tt.id,tt.title,tt.due_date,tt.status FROM transaction_tasks tt
       JOIN transactions t ON t.id=tt.transaction_id AND t.tenant_id=tt.tenant_id WHERE tt.tenant_id=? AND t.assigned_to=?
       ORDER BY tt.due_date DESC LIMIT 30`).bind(session.tenantId,session.userId).all() : {results:[]}
@@ -2374,6 +2516,39 @@ async function handleApi(request: Request, env: Env, path: string, url: URL, ctx
   // HR ROUTES (admin + broker only)
   // ════════════════════════════════════════════════════════════════════════
 
+  if (path === '/api/directory/users' && method === 'GET') {
+    const session = await requireAuth(request, env.JWT_SECRET, env.DB)
+    const users = await env.DB.prepare(`
+      SELECT id, name, email, role, phone, license_number
+      FROM users WHERE tenant_id = ? AND is_active = 1
+        AND role IN ('admin', 'broker', 'agent', 'salesperson')
+      ORDER BY name
+    `).bind(session.tenantId).all()
+    return ok(users.results || [])
+  }
+
+  if (path === '/api/state-licenses' && method === 'GET') {
+    const session = await requireAuth(request, env.JWT_SECRET, env.DB)
+    if (!(await can(session.userId, session.role, 'transactions', 'read', env.DB))) {
+      throw forbiddenError('No access to Deals')
+    }
+    return searchStateLicenses(url)
+  }
+
+  if (path.startsWith('/api/executive/')) {
+    const session = await requireAuth(request, env.JWT_SECRET, env.DB)
+    if (
+      !roleAtLeast(session.role, 'broker') ||
+      !(await can(session.userId, session.role, 'executive', 'read', env.DB))
+    ) {
+      throw forbiddenError('Executive scorecard requires CEO / Principal executive permissions')
+    }
+    const canWrite = await can(session.userId, session.role, 'executive', 'write', env.DB)
+    const execRes = await handleExecutive(request, env.DB, session, canWrite)
+    if (execRes) return execRes
+    return err('Executive endpoint not found', 404)
+  }
+
   if (path.startsWith('/api/hr/')) {
     const session = await requireAuth(request, env.JWT_SECRET, env.DB)
     // Most HR routes require admin/broker, EXCEPT stopping impersonation (since you might be impersonating a salesperson)
@@ -2381,6 +2556,36 @@ async function handleApi(request: Request, env: Env, path: string, url: URL, ctx
       if (!roleAtLeast(session.role, 'broker') || !(await can(session.userId, session.role, 'hr', 'read', env.DB))) {
         throw forbiddenError('HR access requires broker or admin role with HR permissions')
       }
+    }
+
+    if (path === '/api/hr/workflows' || path.startsWith('/api/hr/workflows/')) {
+      if (method !== 'GET' && !(await can(session.userId, session.role, 'hr', 'write', env.DB))) {
+        throw forbiddenError('HR write permission is required to update shared checklists')
+      }
+      return handleHRWorkflows(request, env.DB, session)
+    }
+
+    if (
+      path === '/api/hr/summary' ||
+      path === '/api/hr/offices' ||
+      path.startsWith('/api/hr/offices/') ||
+      path === '/api/hr/teams' ||
+      path.startsWith('/api/hr/teams/') ||
+      /^\/api\/hr\/users\/[^/]+\/(profile|training|coaching)(\/[^/]+)?$/.test(path)
+    ) {
+      const canWrite = await can(session.userId, session.role, 'hr', 'write', env.DB)
+      const orgResponse = await handleHROrg(request, env.DB, session, canWrite)
+      if (orgResponse) return orgResponse
+    }
+
+    if (
+      path === '/api/hr/dos/prospects' ||
+      path === '/api/hr/recruiting' ||
+      path.startsWith('/api/hr/recruiting/')
+    ) {
+      const canWrite = await can(session.userId, session.role, 'hr', 'write', env.DB)
+      const recruitingResponse = await handleHRRecruiting(request, env, session, canWrite)
+      if (recruitingResponse) return recruitingResponse
     }
 
     // GET /api/hr/commission-plans — latest active plan per agent
@@ -2557,29 +2762,38 @@ async function handleApi(request: Request, env: Env, path: string, url: URL, ctx
       })
     }
 
-    // GET /api/hr/users — list all users in tenant
+    // GET /api/hr/users — list all users in tenant (with FTS5 & org/compliance joins when 086 is applied)
     if (path === '/api/hr/users' && method === 'GET') {
-      const page = parseInt(url.searchParams.get('page') ?? '1')
-      const limit = Math.min(parseInt(url.searchParams.get('limit') ?? '50'), 100)
-      const offset = (page - 1) * limit
-      const search = url.searchParams.get('q') ?? ''
-
-      let query = 'SELECT * FROM users WHERE tenant_id = ?'
-      const params: any[] = [session.tenantId]
-      if (search) {
-        query += ' AND (name LIKE ? OR email LIKE ?)'
-        params.push(`%${search}%`, `%${search}%`)
+      const extended = await hasHrExtendedTables(env.DB)
+      if (extended) {
+        const directory = hrEnhancedDirectoryQuery(url, session.tenantId, { useFts: true })
+        const rowBindings = directory.usesCursor
+          ? [...directory.params, directory.limit]
+          : [...directory.params, directory.limit, directory.offset]
+        const [rows, count] = await Promise.all([
+          env.DB.prepare(directory.rows).bind(...rowBindings).all<UserRow>(),
+          env.DB.prepare(directory.count).bind(...directory.countParams).all<{ cnt: number }>(),
+        ])
+        const users = rows.results.map(safeUser)
+        const last = rows.results[rows.results.length - 1]
+        const nextCursor =
+          rows.results.length === directory.limit && last
+            ? `${directory.sortMode === 'name' ? last.name : last.created_at}|${last.id}`
+            : null
+        return ok({
+          users,
+          total: count.results[0]?.cnt ?? 0,
+          page: directory.page,
+          limit: directory.limit,
+          nextCursor,
+        })
       }
-      query += ' ORDER BY created_at DESC LIMIT ? OFFSET ?'
-      params.push(limit, offset)
-
-      const rows = await env.DB.prepare(query).bind(...params).all<UserRow>()
-      const { results } = await env.DB
-        .prepare('SELECT COUNT(*) as cnt FROM users WHERE tenant_id = ?')
-        .bind(session.tenantId)
-        .all<{ cnt: number }>()
-
-      return ok({ users: rows.results.map(safeUser), total: results[0]?.cnt ?? 0, page, limit })
+      const directory = hrDirectoryQuery(url, session.tenantId)
+      const [rows, count] = await Promise.all([
+        env.DB.prepare(directory.rows).bind(...directory.params, directory.limit, directory.offset).all<UserRow>(),
+        env.DB.prepare(directory.count).bind(...directory.params).all<{ cnt: number }>(),
+      ])
+      return ok({ users: rows.results.map(safeUser), total: count.results[0]?.cnt ?? 0, page: directory.page, limit: directory.limit })
     }
 
     // GET /api/hr/users/:id
@@ -2592,6 +2806,7 @@ async function handleApi(request: Request, env: Env, path: string, url: URL, ctx
         .first<UserRow>()
       if (!user) return err('User not found', 404)
 
+      if (url.searchParams.get('compact') === '1') return ok({ user: safeUser(user) })
       const permissions = await serializePermissions(user.id, user.role, env.DB)
       return ok({ user: safeUser(user), permissions })
     }
@@ -2685,6 +2900,7 @@ async function handleApi(request: Request, env: Env, path: string, url: URL, ctx
         .prepare('SELECT * FROM users WHERE id = ?')
         .bind(targetId)
         .first<UserRow>()
+      ctx.waitUntil(syncHrSearchRow(env.DB, session.tenantId, targetId))
       return ok({ user: safeUser(updated!) })
     }
 
@@ -2712,6 +2928,16 @@ async function handleApi(request: Request, env: Env, path: string, url: URL, ctx
           return err('Cannot delete the last admin in workspace', 400)
         }
       }
+
+      const retained = await env.DB.prepare(`SELECT 1 WHERE
+        EXISTS(SELECT 1 FROM directory_cards WHERE tenant_id=? AND (assigned_to=? OR created_by=?))
+        OR EXISTS(SELECT 1 FROM directory_events WHERE tenant_id=? AND actor_id=?)
+        OR EXISTS(SELECT 1 FROM contact_activities WHERE tenant_id=? AND user_id=?)
+        OR EXISTS(SELECT 1 FROM transactions WHERE tenant_id=? AND assigned_to=?)
+        OR EXISTS(SELECT 1 FROM directory_exports WHERE tenant_id=? AND actor_id=?)`)
+        .bind(session.tenantId,targetId,targetId,session.tenantId,targetId,session.tenantId,targetId,
+          session.tenantId,targetId,session.tenantId,targetId).first()
+      if (retained) return err('This user has retained records. Deactivate the account and review assignments.',409)
 
       await env.DB.prepare('UPDATE transactions SET assigned_to = NULL WHERE tenant_id = ? AND assigned_to = ?').bind(session.tenantId, targetId).run()
       await env.DB.prepare('UPDATE transaction_tasks SET completed_by = NULL WHERE tenant_id = ? AND completed_by = ?').bind(session.tenantId, targetId).run()
@@ -2908,6 +3134,8 @@ async function handleApi(request: Request, env: Env, path: string, url: URL, ctx
         .bind(targetId, session.tenantId, body.name, body.email.toLowerCase(), passwordHash, body.role, body.licenseNumber || null)
         .run()
 
+      ctx.waitUntil(syncHrSearchRow(env.DB, session.tenantId, targetId))
+
       if (body.sendWelcomeEmail) {
         try {
           await sendManualUserWelcomeEmail(env.EMAIL, body.email, body.name, tempPassword, tenantName, env.APP_BASE_URL)
@@ -2943,7 +3171,7 @@ async function handleApi(request: Request, env: Env, path: string, url: URL, ctx
       if (!targetUser) return err('User not found', 404)
 
       // Role check: broker cannot manage admins/brokers
-      if (session.role === 'broker' && !roleAtLeast(targetUser.role, 'broker')) {
+      if (session.role === 'broker' && roleAtLeast(targetUser.role, 'broker')) {
         throw forbiddenError('Brokers can only manage salesperson, assistant, vendor, or partner roles')
       }
 
@@ -3050,21 +3278,21 @@ async function handleApi(request: Request, env: Env, path: string, url: URL, ctx
     // GET /api/hr/impersonate/audit
     if (path === '/api/hr/impersonate/audit' && method === 'GET') {
       if (session.role !== 'admin') throw forbiddenError('Admin only')
-      const page = parseInt(url.searchParams.get('page') ?? '1')
-      const limit = Math.min(parseInt(url.searchParams.get('limit') ?? '50'), 100)
+      const positive = (value: string | null, fallback: number) => { const parsed = Number(value); return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback }
+      const page = positive(url.searchParams.get('page'), 1)
+      const limit = Math.min(positive(url.searchParams.get('limit'), 50), 100)
       const offset = (page - 1) * limit
-
-      const rows = await env.DB
-        .prepare(`SELECT l.*, imp.name as impersonator_name, imp.email as impersonator_email,
-                         tgt.name as target_name, tgt.email as target_email, tgt.role as target_role
-                  FROM impersonation_audit_log l
-                  JOIN users imp ON imp.id = l.impersonator_id
-                  JOIN users tgt ON tgt.id = l.target_user_id
-                  WHERE l.tenant_id = ?
-                  ORDER BY l.started_at DESC LIMIT ? OFFSET ?`)
-        .bind(session.tenantId, limit, offset)
-        .all()
-      return ok({ entries: rows.results, page, limit })
+      const from = `FROM impersonation_audit_log l
+        JOIN users imp ON imp.id=l.impersonator_id
+        JOIN users tgt ON tgt.id=l.target_user_id
+        WHERE l.tenant_id=?`
+      const [rows, count] = await Promise.all([
+        env.DB.prepare(`SELECT l.*, imp.name as impersonator_name, imp.email as impersonator_email,
+          tgt.name as target_name, tgt.email as target_email, tgt.role as target_role ${from}
+          ORDER BY l.started_at DESC, l.id DESC LIMIT ? OFFSET ?`).bind(session.tenantId, limit, offset).all(),
+        env.DB.prepare(`SELECT COUNT(*) as total ${from}`).bind(session.tenantId).first<{ total: number }>(),
+      ])
+      return ok({ entries: rows.results, total: count?.total || 0, page, limit })
     }
 
     // ── Assistant Assignments (admin only) ────────────────────────────────────
@@ -3210,67 +3438,134 @@ async function handleApi(request: Request, env: Env, path: string, url: URL, ctx
     return err('HR endpoint not found', 404)
   }
 
-    // GET /api/search — Command Palette search for all authenticated users.
-    // This was accidentally nested inside the /api/hr/ block, making it unreachable
-    // because /api/search does not start with /api/hr/. It is a general feature,
-    // not an HR endpoint, and searches only tenant-scoped contacts, transactions,
-    // and listings with standard getSession authentication.
+    // GET /api/search — Command Palette search.
     if (path === '/api/search' && method === 'GET') {
       const session = await getSession(request, env.JWT_SECRET, env.DB)
       if (!session) return authError()
 
-      const q = url.searchParams.get('q') || ''
+      const q = (url.searchParams.get('q') || '').trim()
       if (q.length < 2) {
-        return ok({ contacts: [], transactions: [], listings: [] })
+        return ok({ contacts: [], transactions: [], listings: [], bookmarks: [], kbDocs: [] })
       }
 
       const searchQuery = `%${q}%`
+      const delegated = session.role === 'assistant' ? await resolveAssistantAssignment(env.DB, session.userId, session.tenantId) : null
+      const allowContacts = (session.role !== 'assistant' || delegated?.canAccessContacts === 1)
+        && await can(session.userId, session.role, 'crm', 'read', env.DB)
+      const contactScope = ['broker','admin'].includes(session.role) ? [] : [delegated?.principalId || session.userId]
+      const [contacts, transactions, listings, bookmarks, kbDocs] = await Promise.all([
+        allowContacts ? env.DB
+          .prepare(`SELECT id, first_name, last_name, email, phone, status FROM contacts WHERE tenant_id = ? AND is_active=1 ${contactScope.length ? 'AND assigned_to=?' : ''} AND (first_name LIKE ? OR last_name LIKE ? OR email LIKE ?) LIMIT 5`)
+          .bind(session.tenantId, ...contactScope, searchQuery, searchQuery, searchQuery)
+          .all() : {results:[]},
+        env.DB
+          .prepare('SELECT id, name, type, status, price FROM transactions WHERE tenant_id = ? AND name LIKE ? LIMIT 5')
+          .bind(session.tenantId, searchQuery)
+          .all(),
+        searchInventoryListings(env, session, q),
+        searchBookmarksForPalette(env.DB, session, q),
+        searchKbForPalette(env.DB, session, q),
+      ])
 
-      // Search contacts
-      const contacts = await env.DB
-        .prepare('SELECT id, first_name, last_name, email, phone, status FROM contacts WHERE tenant_id = ? AND (first_name LIKE ? OR last_name LIKE ? OR email LIKE ?) LIMIT 5')
-        .bind(session.tenantId, searchQuery, searchQuery, searchQuery)
-        .all()
-
-      // Search transactions
-      const transactions = await env.DB
-        .prepare('SELECT id, name, type, status, price FROM transactions WHERE tenant_id = ? AND name LIKE ? LIMIT 5')
-        .bind(session.tenantId, searchQuery)
-        .all()
-
-      // Search listings
-      let listings: any[] = []
-      try {
-        const res = await fetch(`${env.INVENTORY_WORKER_URL}/api/listings`, {
-          headers: {
-            Authorization: `Bearer ${env.INTERNAL_API_SECRET}`,
-            'X-User-Id': session.userId,
-            'X-Tenant-Id': session.tenantId,
-            'X-User-Role': session.role,
-          },
-        })
-        const listData: any = await res.json()
-        const allListings = listData.listings || listData.data || listData || []
-        listings = allListings.filter((l: any) =>
-          (l.address || '').toLowerCase().includes(q.toLowerCase()) ||
-          (l.city || '').toLowerCase().includes(q.toLowerCase())
-        ).slice(0, 5)
-      } catch (e) {
-        console.error('Listings search failed', e)
-      }
-
-      return ok({
+      return json({ success: true, data: {
         contacts: contacts.results,
         transactions: transactions.results,
-        listings: listings
+        listings,
+        bookmarks,
+        kbDocs,
+      } }, 200, { 'Cache-Control': 'private, no-store' })
+    }
+
+    if (path === '/api/bookmarks' || path.startsWith('/api/bookmarks/')) {
+      const session = await getSession(request, env.JWT_SECRET, env.DB)
+      if (!session) return authError()
+      return handleBookmarksApi(request, env.DB, session, path, url)
+    }
+
+    if (path === '/api/kb' || path.startsWith('/api/kb/')) {
+      const session = await getSession(request, env.JWT_SECRET, env.DB)
+      return handleKbApi(request, env.DB, session, path, url, {
+        syncSecret: env.INTERNAL_API_SECRET,
       })
     }
 
-    if (path.startsWith('/api/operations')) return handleOperations(request, env)
+    if (
+      path === '/api/protocols' ||
+      path.startsWith('/api/protocols/') ||
+      path === '/api/campaigns' ||
+      path.startsWith('/api/campaigns/') ||
+      path.startsWith('/api/outreach/')
+    ) {
+      const session = await getSession(request, env.JWT_SECRET, env.DB)
+      if (!session) return authError()
+      let isAssistant = false
+      let principalId: string | null = null
+      let canAccessContacts = 0
+      if (path.startsWith('/api/outreach/runs')) {
+        if (!(await can(session.userId, session.role, 'crm', 'read', env.DB))) {
+          return forbiddenError('CRM access is required for outreach runs')
+        }
+        if (session.role === 'assistant') {
+          isAssistant = true
+          const assignment = await resolveAssistantAssignment(env.DB, session.userId, session.tenantId)
+          if (!assignment || assignment.canAccessContacts === 0) {
+            return forbiddenError('Assistant has no active assignment or contacts scope')
+          }
+          principalId = assignment.principalId
+          canAccessContacts = assignment.canAccessContacts
+        }
+      }
+      return handleOutreachApi(
+        request,
+        env.DB,
+        {
+          userId: session.userId,
+          tenantId: session.tenantId,
+          role: session.role,
+          impersonatedBy: session.impersonatedBy ?? null,
+          isAssistant,
+          principalId,
+          canAccessContacts,
+        },
+        path,
+        url,
+        { assetsBucket: env.ASSETS_BUCKET, appBaseUrl: env.APP_BASE_URL || url.origin },
+      )
+    }
+
+    if (path === '/api/navigation/counts' && method === 'GET') {
+      const session = await requireAuth(request, env.JWT_SECRET, env.DB)
+      let crmPrincipal: string | null = await can(session.userId, session.role, 'crm', 'read', env.DB) ? session.userId : null
+      if (crmPrincipal && session.role === 'assistant') {
+        const assignment = await resolveAssistantAssignment(env.DB, session.userId, session.tenantId)
+        crmPrincipal = assignment?.canAccessContacts ? assignment.principalId : null
+      }
+      return json({success: true, data: await navigationCounts(env.DB, session, crmPrincipal)}, 200, {'Cache-Control': 'private, no-store'})
+    }
+
+    if (path.startsWith('/api/operations')) return handleOperations(request, env, async source => {
+      if(!/^\/api\/(contacts|transactions|listings)(?:[/?]|$)/.test(source))return new Response(null,{status:400})
+      const target=new URL(source,url.origin)
+      try{return await handleApi(new Request(target,{headers:request.headers}),env,target.pathname,target,ctx)}catch(error){if(error instanceof Response)return error;return new Response(null,{status:503})}
+    })
 
     // ── Tenant Branding & Dashboard Settings — /api/tenant/* ─────────────────────────
   if (path.startsWith('/api/tenant/')) {
     const session = await requireAuth(request, env.JWT_SECRET, env.DB)
+
+    if (path === '/api/tenant/date-time-formats' && method === 'PUT') {
+      if (!['admin', 'broker'].includes(session.role)) {
+        return forbiddenError('Only admins or brokers can modify workspace date and time formats')
+      }
+      const body = await request.json<{ dateFormat?: unknown; timeFormat?: unknown }>().catch(() => null)
+      if (!isWorkspaceDateFormat(body?.dateFormat) || !isWorkspaceTimeFormat(body?.timeFormat)) {
+        return err('Choose a supported date format and time format', 400)
+      }
+      await env.DB.prepare('UPDATE tenants SET date_format = ?, time_format = ? WHERE id = ?')
+        .bind(body.dateFormat, body.timeFormat, session.tenantId)
+        .run()
+      return ok({ dateFormat: body.dateFormat, timeFormat: body.timeFormat })
+    }
 
     // PUT /api/tenant/branding
     if (path === '/api/tenant/branding' && method === 'PUT') {
@@ -3413,37 +3708,47 @@ async function handleApi(request: Request, env: Env, path: string, url: URL, ctx
       }
     }
 
-    const action = ['GET', 'HEAD'].includes(method) ? 'read' : (method === 'DELETE' ? 'delete' : 'write')
+    if (path.startsWith('/api/contacts/directory') && !directoryTenant(env, session.tenantId)) {
+      throw forbiddenError('Address book is unavailable for this workspace')
+    }
+    const batchAction = path.startsWith('/api/contacts/directory/batch/') ? path.slice('/api/contacts/directory/batch/'.length) : ''
+    const destructive = ['trash','recover','purge','merge'].includes(batchAction)
+    if (destructive && (session.role === 'assistant' || !(await can(session.userId,session.role,'crm','write',env.DB)))) {
+      throw forbiddenError('Write and delete access required')
+    }
+    const exporting = path === '/api/contacts/bulk/export' || path === '/api/contacts/directory/labels' || ['export','print'].includes(batchAction)
+    if (session.impersonatedBy && (exporting || path.startsWith('/api/contacts/directory'))) {
+      throw forbiddenError('Sign in directly for directory access')
+    }
+    if (exporting && !['broker','admin'].includes(session.role)) throw forbiddenError('Management access required')
+    // A selection only freezes the same scoped IDs as the corresponding read.
+    const selecting = path === '/api/contacts/directory/selection' && method === 'POST'
+    if (selecting && !(await can(session.userId, session.role, 'crm', 'write', env.DB)) &&
+        !(['broker','admin'].includes(session.role) && await can(session.userId,session.role,'crm','export',env.DB))) {
+      throw forbiddenError('No bulk actions available')
+    }
+    const action = exporting ? 'export' : selecting || ['GET', 'HEAD'].includes(method) ? 'read' :
+      (method === 'DELETE' || destructive || path === '/api/contacts/bulk/delete' ? 'delete' : 'write')
+    if (action !== 'read' && !(await can(session.userId,session.role,'crm','read',env.DB))) throw forbiddenError('No read access to CRM')
     if (!(await can(session.userId, session.role, 'crm', action, env.DB))) {
       throw forbiddenError(`No ${action} access to CRM`)
     }
 
     // Build a new request with auth context headers (CRM worker trusts these)
-    const headers: Record<string, string> = {
-      ...Object.fromEntries(request.headers.entries()),
-      'X-User-Id':   session.userId,
-      'X-Tenant-Id': session.tenantId,
-      'X-User-Role': session.role,
-      // Strip the auth cookie so CRM never tries to re-validate
-      'Cookie': '',
+    const headers = new Headers(request.headers)
+    for (const key of Array.from(headers.keys())) {
+      if (key.startsWith('x-internal-') || key === 'cookie' || key === 'authorization') headers.delete(key)
     }
+    headers.set('X-User-Id',session.userId)
+    headers.set('X-Tenant-Id',session.tenantId)
+    headers.set('X-User-Role',session.role)
+    if (batchAction) headers.set('X-Internal-Directory-Action', batchAction)
     if (assistantCtx) {
-      headers['X-Internal-Principal-Id'] = assistantCtx.principalId
-      headers['X-Internal-Assignment-Id'] = assistantCtx.assignmentId
-      headers['X-Internal-Can-Transactions'] = String(assistantCtx.canAccessTransactions)
-      headers['X-Internal-Can-Contacts'] = String(assistantCtx.canAccessContacts)
-      headers['X-Internal-Assistant-Id'] = assistantCtx.assistantId
-    }
-    // Strip any client-supplied internal headers
-    const internalHeaders = [
-      'X-Internal-Principal-Id',
-      'X-Internal-Assignment-Id',
-      'X-Internal-Can-Transactions',
-      'X-Internal-Can-Contacts',
-      'X-Internal-Assistant-Id',
-    ]
-    for (const h of internalHeaders) {
-      if (headers[h] && !assistantCtx) delete headers[h]
+      headers.set('X-Internal-Principal-Id',assistantCtx.principalId)
+      headers.set('X-Internal-Assignment-Id',assistantCtx.assignmentId)
+      headers.set('X-Internal-Can-Transactions',String(assistantCtx.canAccessTransactions))
+      headers.set('X-Internal-Can-Contacts',String(assistantCtx.canAccessContacts))
+      headers.set('X-Internal-Assistant-Id',assistantCtx.assistantId)
     }
 
     const crmRequest = new Request(request.url, {
@@ -3686,12 +3991,40 @@ async function handleApi(request: Request, env: Env, path: string, url: URL, ctx
       body: txnBody,
     })
 
+    if (path === '/api/transactions/agent-suggestions') {
+      txnRequest.headers.set('X-Internal-Can-Network', (await can(session.userId, session.role, 'network', 'read', env.DB)) ? '1' : '0')
+    }
+    if (path.startsWith('/api/transactions')) {
+      const [readCRM,writeCRM]=await Promise.all([can(session.userId,session.role,'crm','read',env.DB),can(session.userId,session.role,'crm','write',env.DB)])
+      txnRequest.headers.set('X-Internal-CRM-Read',readCRM?'1':'0')
+      txnRequest.headers.set('X-Internal-CRM-Write',writeCRM?'1':'0')
+    }
     return env.TRANSACTIONS.fetch(txnRequest)
   }
 
 // ── Listings proxy — /api/listings/* ─────────────────────────────────────────────
   if (path.startsWith('/api/listings')) {
     const session = await requireAuth(request, env.JWT_SECRET, env.DB)
+
+    const shareLinksMatch = path.match(/^\/api\/listings\/([^/]+)\/(share-links|presentation)$/)
+    if (shareLinksMatch && ((shareLinksMatch[2] === 'share-links' && method === 'POST') || (shareLinksMatch[2] === 'presentation' && method === 'GET'))) {
+      if (!(await can(session.userId, session.role, 'listings', 'read', env.DB))) throw forbiddenError('No read access to Listings')
+      const id = decodeURIComponent(shareLinksMatch[1])
+      const raw = await fetchInternalListing(id, session.tenantId, env)
+      if (!raw || raw.tenantId !== session.tenantId) return err('Listing not found', 404)
+      const tenant = await getTenant(env.DB, session.tenantId)
+      if (!tenant) return err('Workspace not found', 404)
+      if (shareLinksMatch[2] === 'presentation') return ok(await listingBranding(listingLinkDependencies(env, url.origin), tenant, raw))
+      try { return ok(await mintListingLinks(listingLinkDependencies(env, url.origin), tenant, raw, session.userId)) }
+      catch (error) { return err(error instanceof Error ? error.message : 'Unable to create link', 409) }
+    }
+
+    const leadRoutingMatch = path.match(/^\/api\/listings\/([^/]+)\/lead-email-routing$/)
+    if (leadRoutingMatch) {
+      if (!['broker','admin'].includes(session.role)) throw forbiddenError('Only brokerage management can manage lead email routing')
+      const listingId = decodeURIComponent(leadRoutingMatch[1])
+      return handleLeadEmailRouting(request, env.DB, session, listingId, await fetchInternalListing(listingId, session.tenantId, env))
+    }
 
     // Check specific sub-route for listing map settings
     const mapSettingsMatch = path.match(/^\/api\/listings\/([^/]+)\/map-settings$/)
@@ -3745,7 +4078,8 @@ async function handleApi(request: Request, env: Env, path: string, url: URL, ctx
       }
     }
 
-    const action = ['GET', 'HEAD'].includes(method) ? 'read' : (method === 'DELETE' ? 'delete' : 'write')
+    const photoDownload = method === 'POST' && /^\/api\/listings\/[^/]+\/photos\/download$/.test(path)
+    const action = photoDownload || ['GET', 'HEAD'].includes(method) ? 'read' : (method === 'DELETE' ? 'delete' : 'write')
     if (!(await can(session.userId, session.role, 'listings', action, env.DB))) {
       throw forbiddenError(`No ${action} access to Listings`)
     }
@@ -3759,8 +4093,8 @@ async function handleApi(request: Request, env: Env, path: string, url: URL, ctx
 
     try {
       const licenseIdentity = await env.DB.prepare(
-        'SELECT professional_license_id FROM users WHERE id = ? AND tenant_id = ?'
-      ).bind(session.userId, session.tenantId).first<{ professional_license_id: string | null }>()
+        'SELECT professional_license_id,email FROM users WHERE id = ? AND tenant_id = ?'
+      ).bind(session.userId, session.tenantId).first<{ professional_license_id: string | null; email: string | null }>()
       // Use service-to-service authentication via INTERNAL_API_SECRET
       // Also forward the authenticated user's identity so listing-input can
       // apply role-based filtering and write-access enforcement.
@@ -3770,7 +4104,7 @@ async function handleApi(request: Request, env: Env, path: string, url: URL, ctx
         'X-User-Id': session.userId,
         'X-User-Role': session.role,
         'X-Tenant-Id': session.tenantId || '',
-        'X-User-Email': session.email || '',
+        'X-User-Email': (licenseIdentity?.email || session.email || '').replace(/[\r\n]/g,''),
         'X-User-Name': session.name || '',
         'X-User-License-Id': licenseIdentity?.professional_license_id || '',
       }
@@ -3784,6 +4118,15 @@ async function handleApi(request: Request, env: Env, path: string, url: URL, ctx
 
       // Check if response is JSON before passing through
       const contentType = response.headers.get('content-type') || ''
+      if (photoDownload && response.ok && contentType.split(';')[0] === 'application/zip') {
+        return new Response(response.body, {
+          headers: {
+            'Content-Type': 'application/zip',
+            'Content-Disposition': response.headers.get('Content-Disposition') || 'attachment; filename="listing-photos.zip"',
+            'Cache-Control': 'private, no-store',
+          },
+        })
+      }
       if (!contentType.includes('application/json')) {
         // Upstream returned non-JSON error (e.g., HTML 522 page)
         const text = await response.text().catch(() => '')
@@ -3824,10 +4167,10 @@ async function handleApi(request: Request, env: Env, path: string, url: URL, ctx
             ? listings.map(normalizeInventoryListing).filter(Boolean)
             : []
           return new Response(
-            JSON.stringify({ listings: normalized.map(toWorkspaceListingDto).filter(Boolean) }),
+            JSON.stringify({ listings: normalized.map(listing => toWorkspaceListingDto(listing, url.origin)).filter(Boolean), ...(targetUrl.searchParams.get('directory') === '1' ? { total:data.total ?? 0,page:data.page,limit:data.limit } : {}) }),
             {
               status: response.status,
-              headers: { 'Content-Type': 'application/json' },
+              headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
             }
           )
         }
@@ -3837,8 +4180,23 @@ async function handleApi(request: Request, env: Env, path: string, url: URL, ctx
           if (!project || (!project.id && !project.name && !project.address)) {
             return err('Listing not found', 404)
           }
-          const dto = toWorkspaceListingDto(normalizeInventoryListing(project))
-          return json(dto)
+          const normalized = normalizeInventoryListing(project)
+          const dto = toWorkspaceListingDto(normalized, url.origin)
+          if(targetUrl.searchParams.get('connection')==='1')return json({id:dto.id,address:dto.address,city:dto.city,status:dto.status},200,{'Cache-Control':'private, no-store'})
+          dto.downloadablePhotoIds = normalized.media
+            .filter((item: any) => item.id && item.role === 'photo' && item.category === 'edited' &&
+              !item.hasSharePassword && ['image/jpeg', 'image/png', 'image/webp', 'image/avif'].includes(item.type))
+            .map((item: any) => item.id)
+          const tenant = await getTenant(env.DB, session.tenantId)
+          if (tenant?.id) {
+            const [branding, sharePaths] = await Promise.all([
+              listingBranding(listingLinkDependencies(env, url.origin), tenant, project),
+              existingListingLinks(env.DB, session.tenantId, project, session.userId, ['admin','broker','salesperson'].includes(session.role)),
+            ])
+            dto.branding = branding
+            if (sharePaths) dto.sharePaths = sharePaths
+          }
+          return json(dto, 200, { 'Cache-Control': 'no-store' })
         }
       }
 
@@ -4187,22 +4545,9 @@ async function handleApi(request: Request, env: Env, path: string, url: URL, ctx
     return err('Documents endpoint not found', 404)
   }
 
-  if (path.startsWith('/api/notifications')) {
+  if (path === '/api/notifications' || path.startsWith('/api/notifications/')) {
     const session = await requireAuth(request, env.JWT_SECRET, env.DB)
-    const privileged = ['broker','admin'].includes(session.role) ? 1 : 0
-    const scope = `n.tenant_id=? AND (n.user_id=? OR (n.user_id IS NULL AND ?=1))`
-    if(path==='/api/notifications' && method==='GET') {
-      const rows=await env.DB.prepare(`SELECT n.*,COALESCE(st.is_read,0) AS is_read FROM notifications n LEFT JOIN notification_states st ON st.notification_id=n.id AND st.tenant_id=n.tenant_id AND st.user_id=? WHERE ${scope} AND COALESCE(st.dismissed,0)=0 ORDER BY n.created_at DESC,n.id DESC LIMIT 100`).bind(session.userId,session.tenantId,session.userId,privileged).all()
-      return ok(rows.results || [],{'Cache-Control':'no-store'})
-    }
-    const match=path.match(/^\/api\/notifications\/([^/]+)(\/read)?$/)
-    if((path==='/api/notifications/read-all' && method==='POST') || (match && (method==='DELETE' || method==='POST' && match[2]))) {
-      const all=path==='/api/notifications/read-all', dismissed=method==='DELETE'?1:0
-      const sql=`INSERT INTO notification_states(tenant_id,notification_id,user_id,is_read,dismissed) SELECT n.tenant_id,n.id,?,1,? FROM notifications n WHERE ${scope} ${all?'':'AND n.id=?'} ON CONFLICT(tenant_id,notification_id,user_id) DO UPDATE SET is_read=1,dismissed=MAX(notification_states.dismissed,excluded.dismissed)`
-      await env.DB.prepare(sql).bind(session.userId,dismissed,session.tenantId,session.userId,privileged,...(all?[]:[match![1]])).run()
-      return ok({success:true})
-    }
-    return err('Not found',404)
+    return handleNotifications(request, env.DB, session)
   }
 
   // ── Network (Phase 5) — /api/network/* ──────────────────────────────────
@@ -4210,9 +4555,249 @@ async function handleApi(request: Request, env: Env, path: string, url: URL, ctx
   if (path.startsWith('/api/network')) {
     const session = await requireAuth(request, env.JWT_SECRET, env.DB)
 
-    const action = ['GET', 'HEAD'].includes(method) ? 'read' : (method === 'DELETE' ? 'delete' : 'write')
+    const isAutoEnrichRoute = /^\/api\/network\/companies\/[^/]+\/enrich$/.test(path) && method === 'POST'
+    const action = ['GET', 'HEAD'].includes(method) || isAutoEnrichRoute ? 'read' : (method === 'DELETE' ? 'delete' : 'write')
     if (!(await can(session.userId, session.role, 'network', action, env.DB))) {
       throw forbiddenError(`No ${action} access to Network`)
+    }
+
+    // Helper: load network connections visible to the current session
+    const loadVisibleNetworkConnections = async (scope: 'all' | 'brokerage' | 'my' = 'all'): Promise<NetworkConnectionRow[]> => {
+      const manager = ['admin', 'broker'].includes(session.role)
+      let sql = `
+        SELECT c.*, u.name AS owner_name,
+          EXISTS (SELECT 1 FROM network_memberships m WHERE m.tenant_id = c.tenant_id AND m.connection_id = c.id AND m.user_id = ?) AS in_my_network
+        FROM network_connections c
+        LEFT JOIN users u ON u.id = c.created_by
+        WHERE c.tenant_id = ?
+      `
+      const binds: unknown[] = [session.userId, session.tenantId]
+      if (scope === 'brokerage') {
+        sql += ' AND c.is_private = 0'
+      } else if (scope === 'my') {
+        sql += ` AND (c.created_by = ? OR EXISTS (SELECT 1 FROM network_memberships m WHERE m.tenant_id = c.tenant_id AND m.connection_id = c.id AND m.user_id = ?))`
+        binds.push(session.userId, session.userId)
+        if (!manager) {
+          sql += ' AND (c.created_by = ? OR c.is_private = 0)'
+          binds.push(session.userId)
+        }
+      } else if (!manager) {
+        sql += ' AND (c.created_by = ? OR c.is_private = 0)'
+        binds.push(session.userId)
+      }
+      sql += ' ORDER BY c.connected_at DESC'
+      const res = await env.DB.prepare(sql).bind(...binds).all<NetworkConnectionRow>()
+      return res.results || []
+    }
+
+    const loadStoredCompanies = async (): Promise<StoredNetworkCompany[]> => {
+      try {
+        const res = await env.DB.prepare('SELECT * FROM network_companies WHERE tenant_id = ?')
+          .bind(session.tenantId).all<StoredNetworkCompany>()
+        return res.results || []
+      } catch {
+        return []
+      }
+    }
+
+    // List Network Companies (merged from visible connections + stored company profiles)
+    if (path === '/api/network/companies' && request.method === 'GET') {
+      const rawScope = url.searchParams.get('scope')
+      const scope = rawScope === 'brokerage' || rawScope === 'my' ? rawScope : 'all'
+      const [visibleConnections, storedCompanies] = await Promise.all([
+        loadVisibleNetworkConnections(scope),
+        loadStoredCompanies(),
+      ])
+      return ok(buildCompanySummaries(visibleConnections, storedCompanies))
+    }
+
+    // Trigger hybrid open-web enrichment for a company (auto on first open, or forced refresh by broker/admin)
+    const companyEnrichMatch = path.match(/^\/api\/network\/companies\/([^/]+)\/enrich$/)
+    if (companyEnrichMatch && request.method === 'POST') {
+      const slug = decodeURIComponent(companyEnrichMatch[1]).trim().toLowerCase()
+      if (!slug) return err('Invalid company slug', 400)
+      let force = false
+      try {
+        const body: any = await request.json()
+        force = body?.force === true
+      } catch {
+        // Optional empty body
+      }
+      const manager = ['admin', 'broker'].includes(session.role)
+      if (force && !manager) throw forbiddenError('Only brokerage management can force-refresh company data')
+
+      const [visibleConnections, storedCompanies] = await Promise.all([
+        loadVisibleNetworkConnections('all'),
+        loadStoredCompanies(),
+      ])
+      const matchingPeople = visibleConnections.filter((c) => companySlug(c.company) === slug)
+      const existing = storedCompanies.find((c) => c.slug === slug) || null
+      const summaryBefore = buildCompanySummaries(matchingPeople, existing ? [existing] : [])[0]
+      if (!summaryBefore) return err('Company not found', 404)
+
+      if (existing?.enriched_at && !force) {
+        return ok({ company: summaryBefore, enriched: false })
+      }
+
+      const enriched = await enrichCompanyFromOpenWeb({
+        name: summaryBefore.name,
+        domain: summaryBefore.domain,
+        website: summaryBefore.website,
+      })
+      const merged = mergeEnrichmentWithManualFields(existing || summaryBefore, enriched)
+      const now = new Date().toISOString()
+
+      await env.DB.prepare(`
+        INSERT INTO network_companies (
+          id, tenant_id, slug, name, normalized_name, domain, website, description,
+          industry, phone, address, headquarters, logo_url, notes, is_preferred,
+          enrichment_source, enrichment_status, enriched_at, manual_fields_json, created_by, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(tenant_id, slug) DO UPDATE SET
+          domain = excluded.domain,
+          website = excluded.website,
+          description = excluded.description,
+          logo_url = excluded.logo_url,
+          enrichment_source = excluded.enrichment_source,
+          enrichment_status = excluded.enrichment_status,
+          enriched_at = excluded.enriched_at,
+          updated_at = excluded.updated_at
+      `).bind(
+        existing?.id || crypto.randomUUID(),
+        session.tenantId,
+        slug,
+        summaryBefore.name,
+        normalizeCompanyName(summaryBefore.name),
+        merged.domain,
+        merged.website,
+        merged.description,
+        existing?.industry || summaryBefore.industry || null,
+        existing?.phone || summaryBefore.phone || null,
+        existing?.address || summaryBefore.address || null,
+        existing?.headquarters || null,
+        merged.logo_url,
+        existing?.notes || null,
+        existing?.is_preferred ? 1 : 0,
+        merged.enrichment_source,
+        merged.enrichment_status,
+        now,
+        existing?.manual_fields_json || '[]',
+        existing?.created_by || session.userId,
+        now,
+      ).run()
+
+      const updatedStored = await env.DB.prepare('SELECT * FROM network_companies WHERE tenant_id = ? AND slug = ?')
+        .bind(session.tenantId, slug).first<StoredNetworkCompany>()
+      const summaryAfter = buildCompanySummaries(matchingPeople, updatedStored ? [updatedStored] : [])[0]
+      return ok({ company: summaryAfter, enriched: true })
+    }
+
+    // Get or Update a single Company Profile
+    const companyDetailMatch = path.match(/^\/api\/network\/companies\/([^/]+)$/)
+    if (companyDetailMatch && request.method === 'GET') {
+      const slug = decodeURIComponent(companyDetailMatch[1]).trim().toLowerCase()
+      if (!slug) return err('Invalid company slug', 400)
+      const [visibleConnections, storedCompanies] = await Promise.all([
+        loadVisibleNetworkConnections('all'),
+        loadStoredCompanies(),
+      ])
+      const matchingPeople = visibleConnections.filter((c) => companySlug(c.company) === slug)
+      const stored = storedCompanies.find((c) => c.slug === slug) || null
+      const summary = buildCompanySummaries(matchingPeople, stored ? [stored] : [])[0]
+      if (!summary) return err('Company not found', 404)
+      return ok({ company: summary, people: matchingPeople })
+    }
+
+    if (companyDetailMatch && request.method === 'PUT') {
+      if (!['admin', 'broker'].includes(session.role)) {
+        throw forbiddenError('Only brokerage management can edit company profiles')
+      }
+      const slug = decodeURIComponent(companyDetailMatch[1]).trim().toLowerCase()
+      if (!slug) return err('Invalid company slug', 400)
+      const body: any = await request.json()
+      const name = String(body.name || '').trim()
+      if (!name) return err('Company name is required', 400)
+
+      const existing = await env.DB.prepare('SELECT * FROM network_companies WHERE tenant_id = ? AND slug = ?')
+        .bind(session.tenantId, slug).first<StoredNetworkCompany>()
+      const manualFields = new Set(parseManualFields(existing?.manual_fields_json))
+      const editableKeys = ['name', 'industry', 'website', 'domain', 'phone', 'address', 'headquarters', 'description', 'logo_url', 'notes'] as const
+      for (const key of editableKeys) {
+        if (key in body) {
+          const val = typeof body[key] === 'string' ? body[key].trim() : ''
+          if (val) manualFields.add(key)
+          else manualFields.delete(key)
+        }
+      }
+
+      const cleanWebsite = body.website ? safeExternalUrl(String(body.website)) : null
+      if (body.website && String(body.website).trim() && !cleanWebsite) {
+        return err('Enter a valid website URL (for example https://example.com)', 400)
+      }
+      const cleanLogo = body.logo_url ? safeExternalUrl(String(body.logo_url)) : null
+      if (body.logo_url && String(body.logo_url).trim() && !cleanLogo) {
+        return err('Enter a valid logo image URL', 400)
+      }
+      const cleanDomain = (typeof body.domain === 'string' && body.domain.trim())
+        ? body.domain.trim().toLowerCase().replace(/^www\./, '')
+        : extractBusinessDomain(cleanWebsite, null) || existing?.domain || null
+      const now = new Date().toISOString()
+
+      await env.DB.prepare(`
+        INSERT INTO network_companies (
+          id, tenant_id, slug, name, normalized_name, domain, website, description,
+          industry, phone, address, headquarters, logo_url, notes, is_preferred,
+          enrichment_source, enrichment_status, enriched_at, manual_fields_json, created_by, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(tenant_id, slug) DO UPDATE SET
+          name = excluded.name,
+          normalized_name = excluded.normalized_name,
+          domain = excluded.domain,
+          website = excluded.website,
+          description = excluded.description,
+          industry = excluded.industry,
+          phone = excluded.phone,
+          address = excluded.address,
+          headquarters = excluded.headquarters,
+          logo_url = excluded.logo_url,
+          notes = excluded.notes,
+          is_preferred = excluded.is_preferred,
+          manual_fields_json = excluded.manual_fields_json,
+          updated_at = excluded.updated_at
+      `).bind(
+        existing?.id || crypto.randomUUID(),
+        session.tenantId,
+        slug,
+        name,
+        normalizeCompanyName(name),
+        cleanDomain,
+        cleanWebsite,
+        typeof body.description === 'string' ? body.description.trim() || null : existing?.description || null,
+        typeof body.industry === 'string' ? body.industry.trim() || null : existing?.industry || null,
+        typeof body.phone === 'string' ? body.phone.trim() || null : existing?.phone || null,
+        typeof body.address === 'string' ? body.address.trim() || null : existing?.address || null,
+        typeof body.headquarters === 'string' ? body.headquarters.trim() || null : existing?.headquarters || null,
+        cleanLogo,
+        typeof body.notes === 'string' ? body.notes.trim() || null : existing?.notes || null,
+        body.is_preferred ? 1 : 0,
+        existing?.enrichment_source || 'manual',
+        existing?.enrichment_status || 'manual',
+        existing?.enriched_at || null,
+        JSON.stringify(Array.from(manualFields)),
+        existing?.created_by || session.userId,
+        now,
+      ).run()
+
+      const [visibleConnections, updatedStored] = await Promise.all([
+        loadVisibleNetworkConnections('all'),
+        env.DB.prepare('SELECT * FROM network_companies WHERE tenant_id = ? AND slug = ?')
+          .bind(session.tenantId, slug).first<StoredNetworkCompany>(),
+      ])
+      const matchingPeople = visibleConnections.filter((c) => companySlug(c.company) === slug)
+      const summary = buildCompanySummaries(matchingPeople, updatedStored ? [updatedStored] : [])[0]
+      return ok({ company: summary, people: matchingPeople })
     }
 
     // Extract structured contact fields from a business-card image. The image is
@@ -4417,11 +5002,23 @@ async function handleApi(request: Request, env: Env, path: string, url: URL, ctx
       const body: any = await request.json()
       const connectionName = String(body.name || '').trim()
       if (!connectionName) return err('Connection name is required', 400)
-      const id = newId()
+      if (!validCreationRequestId(body.creation_request_id)) return err('Invalid creation request ID',400)
+      const id = await creationId('network',session.tenantId,session.userId,body.creation_request_id)
+      const replay = await env.DB.prepare('SELECT id FROM network_connections WHERE id=? AND tenant_id=? AND created_by=?')
+        .bind(id,session.tenantId,session.userId).first()
+      if (replay) return ok({ id, reused: true })
+      const filter = networkDuplicateFilter(session.tenantId,session.userId,session.role,body)
+      if (body.allow_duplicate !== true) {
+        const matches = await networkDuplicates(env.DB,filter)
+        if (matches.length) return duplicateResponse(matches,'contact')
+      }
+      const isPrivate = body.is_private === false || body.is_private === 0 ? 0 : 1
 
-      await env.DB.prepare(`
+      const inserted = await env.DB.prepare(`
         INSERT INTO network_connections (id, tenant_id, created_by, name, title, company, email, phone, telephone, fax, website, poi, address, picture_url, type, notes, experience_rating, experience_notes, is_private, business_card_key)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        WHERE ?=1 OR NOT EXISTS(SELECT 1 FROM network_connections c WHERE ${filter.sql})
+        ON CONFLICT(id) DO NOTHING
       `).bind(
         id, session.tenantId, session.userId, connectionName, body.title || null, body.company || null,
         body.email || null, body.phone || null, body.telephone || body.phone || null, body.fax || null,
@@ -4429,11 +5026,18 @@ async function handleApi(request: Request, env: Env, path: string, url: URL, ctx
         body.type || 'colleague', body.notes || null,
         body.experience_rating ? Number(body.experience_rating) : null,
         body.experience_notes || null,
-        body.is_private ? 1 : 0, body.business_card_key || null
+        isPrivate, body.business_card_key || null,
+        body.allow_duplicate === true ? 1 : 0, ...filter.params
       ).run()
+      if (inserted.meta.changes === 0) {
+        const replay = await env.DB.prepare('SELECT id FROM network_connections WHERE id=? AND tenant_id=? AND created_by=?')
+          .bind(id,session.tenantId,session.userId).first()
+        if (replay) return ok({ id, reused: true })
+        return duplicateResponse(await networkDuplicates(env.DB,filter),'contact')
+      }
 
-      // Trigger notification
-      await createNotification(
+      // Private contacts must not be broadcast to the brokerage.
+      if (!isPrivate) await createNotification(
         env.DB,
         session.tenantId,
         `New connection "${body.name}" (${body.type || 'colleague'}) added to the network`
@@ -4447,6 +5051,7 @@ async function handleApi(request: Request, env: Env, path: string, url: URL, ctx
     if (netUpdateMatch && request.method === 'PUT') {
       const id = netUpdateMatch[1]
       const body: any = await request.json()
+      if (typeof body.name !== 'string' || !body.name.trim()) return err('Connection name is required',400)
 
       if (!['admin', 'broker'].includes(session.role)) {
         const owned = await env.DB.prepare('SELECT id FROM network_connections WHERE id = ? AND tenant_id = ? AND created_by = ?')
@@ -4454,11 +5059,17 @@ async function handleApi(request: Request, env: Env, path: string, url: URL, ctx
         if (!owned) throw forbiddenError('Only the connection owner or brokerage management can edit this card')
       }
 
-      await env.DB.prepare(`
+      const filter = networkDuplicateFilter(session.tenantId,session.userId,session.role,body,id)
+      if (body.allow_duplicate !== true) {
+        const matches = await networkDuplicates(env.DB,filter)
+        if (matches.length) return duplicateResponse(matches,'contact')
+      }
+      const updated = await env.DB.prepare(`
         UPDATE network_connections
         SET name = ?, title = ?, company = ?, email = ?, phone = ?, telephone = ?, fax = ?, website = ?, poi = ?, address = ?, picture_url = ?,
             type = ?, notes = ?, experience_rating = ?, experience_notes = ?, is_private = ?, business_card_key = ?
         WHERE id = ? AND tenant_id = ?
+          AND (?=1 OR NOT EXISTS(SELECT 1 FROM network_connections c WHERE ${filter.sql}))
       `).bind(
         body.name, body.title || null, body.company || null, body.email || null, body.phone || null,
         body.telephone || body.phone || null, body.fax || null, body.website || null, body.poi || null, body.address || null, body.picture_url || null,
@@ -4466,8 +5077,12 @@ async function handleApi(request: Request, env: Env, path: string, url: URL, ctx
         body.experience_rating ? Number(body.experience_rating) : null,
         body.experience_notes || null,
         body.is_private ? 1 : 0, body.business_card_key || null,
-        id, session.tenantId
+        id, session.tenantId, body.allow_duplicate === true ? 1 : 0, ...filter.params
       ).run()
+      if (updated.meta.changes === 0) {
+        const matches = await networkDuplicates(env.DB,filter)
+        return matches.length ? duplicateResponse(matches,'contact') : err('Connection not found',404)
+      }
 
       return ok({ success: true })
     }

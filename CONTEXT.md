@@ -2,6 +2,18 @@
 
 ## Domain Language
 
+**Connect**:
+The invited client's private brokerage portal at connect.primeamericany.com, including a relationship feed, shared properties, conversations, contact inputs, and authorized documents. Property browsing uses the standalone public Search site; professionals work primarily in Workspace, which owns canonical contacts and agent review of client proposals.
+_Avoid_: Professional Workspace, separate CRM identity, automatic representation
+
+**Connect Session**:
+A role-specific signed-in browser credential. Client access uses the invited CRM person’s session; professional access uses a separate Workspace-authorized session and explicit agent routes. The two may coexist in one browser profile, and signing out of one does not end the other.
+_Avoid_: Workspace session, automatic role switch, shared client/agent cookie
+
+**Connect Home Feed**:
+The client's ordered view of relevant property discoveries, shared agent updates, and published journey activity. Feed visibility and reading state are separate from the underlying business records and actions.
+_Avoid_: Public social feed, client qualification score, source business record
+
 **Seller Journey**:
 The plan for one seller engagement, from preparation through post-closing follow-up. It can begin before a Listing or Transaction exists and remains connected to those records when they become available.
 _Avoid_: Transaction stage, listing status
@@ -13,6 +25,22 @@ _Avoid_: Offer acceptance evidence, automatic business event
 **Operations Project**:
 The shared execution plan for a signed client engagement, coordinating responsible people, deliverables, deadlines, assets, and review while linking to the engagement's Journey, Listing, and Transaction when available.
 _Avoid_: Property, Listing status, duplicated Transaction
+
+**Project Lead**:
+The active Workspace user responsible for an Operations Project, identified by user ID independently of its creator. The lead manages settings and team invitations; management retains tenant oversight.
+_Avoid_: Creator, display-name ownership, task assignee
+
+**Project Contributor**:
+A Workspace user who accepted a current project invitation and may collaborate on its deliverables, assets and comments. An assistant participates only this way and does not inherit a principal's portfolio or canonical-record permissions.
+_Avoid_: Automatic collaborator checkbox, delegated CRM scope
+
+**Connected Record**:
+An existing Listing, CRM Person or Deal referenced by an Operations Project. The relationship identifies the engagement's records and does not share access to them or to the project.
+_Avoid_: Copied client, project membership, automatic business event
+
+**Project Presence**:
+The temporary indication that an authorized person is viewing or working in a project, including the deliverable they are editing. It is separate from permanent team membership and recorded business Activity.
+_Avoid_: Invitation acceptance, saved work, employee availability history
 
 **Deliverable**:
 A piece of team work within an Operations Project, with a responsible person, work state, and optional deadline, dependencies, assets, and approval requirement.
@@ -53,6 +81,9 @@ _Avoid_: Duplicated lead, source text only
 **Person**:
 A single human identity that may hold several CRM roles at once, including lead, open-house guest, buyer, seller, vendor, and agent.
 _Avoid_: Separate contact per role
+
+**Legal Name**:
+The full name recorded on a CRM Person for formal documents. A saved Deal Outline records the party name used for that Deal.
 
 **Business Event**:
 A verified occurrence that permits a downstream workflow to begin, such as execution of a Listing agreement or acceptance of an offer. Creating or editing a draft is not a Business Event.
@@ -122,9 +153,21 @@ _Avoid_: Closed GCI, earned commission, projected commission
 The CRM relationship phase: `inquiry`, `lead`, `active_client`, or `past_client`.
 _Avoid_: Qualification, follow-up timing, archive state
 
+**Deal Contact**:
+A Person recorded through a Deal or participating in one, with a role in that transaction. Participation alone does not establish client representation or a new inbound lead.
+_Avoid_: Automatically represented client, duplicate lead
+
 **Qualification Status**:
 The current evidence of client readiness: `unqualified`, `attempted_contact`, `engaged`, `qualified`, or `disqualified`.
 _Avoid_: Overdue, needs follow-up, converted
+
+**Contact Tag**:
+A reusable label for segmenting CRM Contacts by an additional characteristic such as geography or campaign. Tags are independent of relationship phase, role, qualification, follow-up, and Deal Contact membership.
+_Avoid_: Relationship stage, owner, mailing-list consent
+
+**Saved CRM View**:
+A user's named combination of CRM view, search, filters, and presentation preferences, evaluated against their current access whenever opened.
+_Avoid_: Shared mailing list, copied contacts, access grant
 
 **Listing Status**:
 The RESO-oriented market lifecycle of a Listing. It is independent of review approval, publication visibility, and record archival.
@@ -149,6 +192,70 @@ _Avoid_: Satellite login identity, copied event agent fields
 **Tenant Brand Profile**:
 The Workspace tenant's canonical name, logo, colors, contact information, addresses, and domains. Brand Hub assets and templates may reference it but do not redefine it.
 _Avoid_: Creative asset, satellite branding copy
+
+**Content Original**:
+The default marketing headline, description, and media selection for a Listing, inherited by destination content unless explicitly customized.
+_Avoid_: Separate Listing, historical revision
+
+**Destination Version**:
+A Listing's marketing presentation for one platform and named destination account. It inherits Content Original fields and stores explicit presentation overrides while sharing canonical Property and Listing facts.
+_Avoid_: Duplicated Listing, connected OAuth account
+
+**Published Content Snapshot**:
+The exact destination content confirmed as published at a point in time, retained with its source fingerprint so later changes can be reviewed.
+_Avoid_: Automatically published draft, Listing Status
+
+**Listing Collaboration Session**:
+The live presence and shared editing context for authorized people working on one Listing. Presence does not grant access or verify a business event.
+_Avoid_: Project invitation, publication audience
+
+**Campaign Pack**:
+A reusable marketing brief combining an optional Workspace subject, master copy variants, media references, a verified link preview, and channel-specific destination versions.
+_Avoid_: Email blast, SMS template, copied listing
+
+**Action Protocol**:
+A declarative, host-restricted handoff definition connecting Workspace context to an external communication channel or third-party tool such as Canva, an agent's browser LLM, WhatsApp, or Ads Manager.
+_Avoid_: Hardcoded bookmark, server-side OAuth integration, AI backend
+
+**Channel Binding**:
+The standardized execution interface for a communication channel supporting device handoff today and authorized server transports later without altering Campaign Packs or consent rules.
+_Avoid_: Carrier vendor, single-channel link helper
+
+**Outreach Run**:
+A resumable, tenant-scoped execution of one Campaign Pack against a frozen selection of eligible contacts on one Channel Binding, recording launches, operator-confirmed sends, skips, opt-outs, and cooldowns without duplicating contact records.
+_Avoid_: Imported mailing list, automated blast receipt, delivery confirmation
+
+**Link Preview Snapshot**:
+A verified point-in-time capture of a shared URL's Open Graph title, description, thumbnail metadata, and publication eligibility used to preview how the link renders across channels.
+_Avoid_: Raw URL string, permanent media cache
+
+**Knowledge Base Document**:
+A tenant-scoped Markdown operational, brokerage, compliance, or strategic record owned by a named steward with a review schedule, immutable revision history, and explicit Access Tier (`1`, `2`, or `3`). Private brokerage KB content is synced from private Markdown storage and is never committed to the public Workspace codebase.
+_Avoid_: Unversioned wiki page, external SaaS lock-in, client-filtered confidential doc
+
+**KB Access Tier**:
+The server-enforced sensitivity classification of a Knowledge Base Document: Tier 1 (general internal facts), Tier 2 (brokerage & operations SOPs for agents, assistants, brokers, and admins), and Tier 3 (fail-closed default for legal, compliance, financials, commissions, and executive decisions — `admin` and `broker` only, with mandatory access logging).
+_Avoid_: URL `?role=` override, admin-only hidden hub, client-side hiding
+
+**Brokerage Office**:
+A tenant-scoped physical or branch office (`hr_offices`) optionally linked to an NY DOS principal or branch office license number for multi-office roster synchronization and team grouping.
+_Avoid_: Free-text office string, duplicated tenant record
+
+**Brokerage Team**:
+A named production group (`hr_teams`) within a tenant and optional office, led by a designated Team Leader (`users.id`) with explicit memberships (`hr_team_memberships`).
+_Avoid_: Role string, ad-hoc user tag
+
+**HR Member Profile**:
+The tenant-scoped operational HR record (`hr_member_profiles`) extending a Workspace user with office/team placement, worker classification, Career Tier, Role Scorecard KB pointer, materialized NY DOS & SOP compliance readiness, and training/coaching rollups. Mandatory compliance is kept distinct from opt-in Coaching & Mentorship records.
+_Avoid_: Mandatory 1099 employee review, duplicated SOP text in HR
+
+**Recruiting Prospect**:
+An external candidate or licensed agent tracked in `hr_recruiting_prospects` (sourced from NY DOS, `NYCEAcademy.com`, co-brokes, or referrals) before joining the brokerage. Prospects never enter `users` or CRM `contacts` until explicitly converted to a Workspace invitation and accepted.
+_Avoid_: Unclaimed user row, CRM buyer/seller lead
+
+**Executive Scorecard**:
+The restricted CEO and Principal governance workspace (`/executive`, module `executive`) combining live operational KPIs from Deals, CRM, HR, Network, and Marketing with owner-submitted Finance/Audit actuals, Principal decision items, and immutable quarterly review snapshots.
+_Avoid_: Agent-visible P&L, mutable historical board report, public compensation storage
 
 ## 1. Domain Vocabulary & Roles
 
@@ -184,6 +291,10 @@ _Avoid_: Creative asset, satellite branding copy
 - [`ADR 006: Person, Evidence, Documents, Events, and Consent`](docs/adr/006-person-evidence-documents-events-and-consent.md)
 - [`ADR 007: Commission Ledger and Payment-Based Tax Reporting`](docs/adr/007-commission-ledger-and-tax-reporting.md)
 - [`ADR 015: Private Cloudflare Search Staging`](docs/adr/015-private-cloudflare-search-staging.md)
+- [`ADR 030: Reusable Marketing Campaigns, Channel Previews, and External Action Protocols`](docs/adr/030-marketing-campaigns-previews-and-action-protocols.md)
+- [`ADR 031: Native Workspace Knowledge Base (Replacing Cabinet AI)`](docs/adr/031-workspace-knowledge-base.md)
+- [`ADR 032: Scalable HR Hierarchy, Compliance Readiness, and NY DOS Recruiting Pipeline`](docs/adr/032-scalable-hr-teams-and-dos-prospecting.md)
+- [`ADR 033: CEO & Principal Executive Scorecard and Quarterly Review Snapshots`](docs/adr/033-executive-scorecard-and-quarterly-reviews.md)
 
 ---
 
@@ -191,3 +302,7 @@ _Avoid_: Creative asset, satellite branding copy
 
 - **Role & Privilege Matrix**: See [`ROLE_MATRIX.md`](ROLE_MATRIX.md) for full role hierarchies, screen layouts, and action permissions.
 - **Component & Feature Blueprint**: See [`COMPONENT_SPEC.md`](COMPONENT_SPEC.md) for button-by-button actions, RESO listing stages, search bar standards, and CRM ingestion rules.
+
+## Workspace Contacts
+
+[ADR 029](docs/adr/029-workspace-contacts.md) separates brokerage ownership, recorded creator and assigned agent. The tenant owns business records. A directory card can exist before a CRM relationship. Private cards and prospecting records stay outside the CRM pipeline until deliberate action. See the [pilot handoff](docs/contact-pilot-handoff.md).

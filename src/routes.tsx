@@ -11,33 +11,41 @@ import { AcceptInvitePage } from '@/components/auth/AcceptInvitePage'
 import { ForgotPasswordPage } from '@/components/auth/ForgotPasswordPage'
 import { DashboardPage } from '@/pages/dashboard/Dashboard'
 const NextPage = lazy(() => import('@/pages/next/Next').then(module => ({ default: module.NextPage })))
+import { NEW_LISTING_PATH } from '@/domain/listingDraft'
 import { TransactionsPage } from '@/pages/transactions/Transactions'
-import { TransactionsOverviewPage } from '@/pages/transactions/TransactionsOverview'
 import { TransactionDetailPage } from '@/pages/transactions/TransactionDetail'
 import { CMAPage } from '@/pages/transactions/CMA'
-import { InventoryPage } from '@/pages/inventory/Inventory'
-import { MLSPage } from '@/pages/inventory/MLS'
-import { MarketingPage } from '@/pages/marketing/Marketing'
+const MLSPage = lazy(() => import('@/pages/inventory/MLS').then(module => ({default:module.MLSPage})))
 import { DirectorTerminal } from '@/pages/marketing/DirectorTerminal'
 import { AdminDirectorSettings } from '@/pages/admin/AdminDirectorSettings'
-import { CRMPage } from '@/pages/marketing/CRM'
-import { CRMContactDetailPage } from '@/pages/marketing/CRMContactDetail'
+const DirectoryPage = lazy(() => import('@/components/directory/DirectoryPage'))
+const BookmarksPage = lazy(() => import('@/pages/resources/Bookmarks').then(module => ({ default: module.BookmarksPage })))
+const KnowledgeBasePage = lazy(() => import('@/pages/resources/KnowledgeBase').then(module => ({ default: module.KnowledgeBasePage })))
+const CRMPage = lazy(() => import('@/pages/marketing/CRM').then(module => ({ default: module.CRMPage })))
+const CRMContactDetailPage = lazy(() => import('@/pages/marketing/CRMContactDetail').then(module => ({ default: module.CRMContactDetailPage })))
+const CampaignStudioPage = lazy(() => import('@/pages/marketing/CampaignStudio').then(module => ({ default: module.CampaignStudioPage })))
+const OutreachRunnerPage = lazy(() => import('@/pages/marketing/OutreachRunner').then(module => ({ default: module.OutreachRunnerPage })))
 import { CRMMailingListsPage } from '@/pages/marketing/CRMMailingLists'
 import { LearningPage } from '@/pages/learning/Learning'
 import { OpenHousesPage } from '@/pages/marketing/OpenHouses'
 import { NetworkPage } from '@/pages/network/Network'
 import { NetworkContactDetailPage } from '@/pages/network/NetworkContactDetail'
+import { NetworkCompanyDetailPage } from '@/pages/network/NetworkCompanyDetail'
 import { OperationsPage, OperationsProjectDetailPage } from '@/pages/operations/Operations'
 import { SettingsPage } from '@/pages/settings/Settings'
-import { HRPage } from '@/pages/hr/HR'
-import { UserManagementPage } from '@/pages/hr/UserManagement'
-import { ListingDetailPage } from '@/pages/inventory/ListingDetail'
+const HRPage = lazy(() => import('@/pages/hr/HR').then(module => ({ default: module.HRPage })))
+const ExecutiveScorecardPage = lazy(() => import('@/pages/executive/ExecutiveScorecard').then(module => ({ default: module.ExecutiveScorecardPage })))
+const UserManagementPage = lazy(() => import('@/pages/hr/UserManagement').then(module => ({ default: module.UserManagementPage })))
+const ListingDetailPage = lazy(() => import('@/pages/inventory/ListingDetail').then(module => ({default:module.ListingDetailPage})))
 import { InventoryReportingPage } from '@/pages/inventory/InventoryReporting'
 import { FormFillerPage } from '@/pages/tools/FormFiller'
+import { AppsHubPage } from '@/pages/apps/AppsHub'
+import { CategoryHubPage } from '@/pages/apps/CategoryHub'
 import { TransactionDeskPage } from '@/pages/transactions/TransactionDesk'
 import {
   BrokerCoursePage,
 } from '@/pages/misc/UnderConstruction'
+import { Layout } from '@/components/layout/Layout'
 import AppIframeShell from '@/components/AppIframeShell'
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
@@ -89,6 +97,14 @@ function LoginRouteWrapper() {
   return <LoginPage />
 }
 
+function RedirectPreservingSearch({ to, addListingTarget }: { to: string; addListingTarget?: string }) {
+  const location = useLocation()
+  if (addListingTarget && new URLSearchParams(location.search).get('action') === 'add-listing') {
+    return <Navigate to={addListingTarget} replace />
+  }
+  return <Navigate to={`${to}${location.search}`} replace />
+}
+
 export function AppRoutes() {
   const { isAuthenticated, isLoading } = useAuth()
 
@@ -128,46 +144,63 @@ export function AppRoutes() {
       <Route path="/" element={isAuthenticated ? <DashboardPage /> : <LoginPage />} />
 
       {/* ── Protected workspace routes ─────────────────────────────── */}
+      <Route path="/workspace/:categoryId" element={<ProtectedRoute><CategoryHubPage /></ProtectedRoute>} />
       <Route path="/operations" element={<ProtectedRoute><OperationsPage /></ProtectedRoute>} />
       <Route path="/operations/calendar" element={<Navigate to="/operations" replace />} />
       <Route path="/operations/projects/:id" element={<ProtectedRoute><OperationsProjectDetailPage /></ProtectedRoute>} />
 
-      <Route path="/transactions" element={<ProtectedRoute><TransactionsOverviewPage /></ProtectedRoute>} />
+      <Route path="/transactions" element={<ProtectedRoute><RedirectPreservingSearch to="/transactions/pipeline" /></ProtectedRoute>} />
       <Route path="/transactions/pipeline" element={<ProtectedRoute><TransactionsPage /></ProtectedRoute>} />
       <Route path="/transactions/:id" element={<ProtectedRoute><TransactionDetailPage /></ProtectedRoute>} />
       <Route path="/transactions/cma" element={<ProtectedRoute><CMAPage /></ProtectedRoute>} />
       <Route path="/transactions/desk" element={<ProtectedRoute><TransactionDeskPage /></ProtectedRoute>} />
 
-      <Route path="/inventory" element={<ProtectedRoute><InventoryPage /></ProtectedRoute>} />
-      <Route path="/inventory/mls" element={<ProtectedRoute><MLSPage /></ProtectedRoute>} />
+      <Route path="/listings" element={<ProtectedRoute><Suspense fallback={<Layout title="Listings"><p className="p-6" role="status">Loading listings…</p></Layout>}><MLSPage /></Suspense></ProtectedRoute>} />
+      <Route path="/inventory" element={<ProtectedRoute><RedirectPreservingSearch to="/listings" addListingTarget={NEW_LISTING_PATH} /></ProtectedRoute>} />
+      <Route path="/inventory/mls" element={<ProtectedRoute><RedirectPreservingSearch to="/listings" addListingTarget={NEW_LISTING_PATH} /></ProtectedRoute>} />
       <Route path="/inventory/reporting" element={<ProtectedRoute><InventoryReportingPage /></ProtectedRoute>} />
-      <Route path="/inventory/listings/:id/:slug?" element={<ListingDetailPage />} />
-      <Route path="/public/listings/:id/:slug?" element={<ListingDetailPage />} />
-      <Route path="/p/:id" element={<ListingDetailPage />} />
+      <Route path="/inventory/listings/:id/:slug?" element={<Suspense fallback={<p className="p-6" role="status">Loading property…</p>}><ListingDetailPage /></Suspense>} />
+      <Route path="/public/listings/:id/:slug?" element={<Suspense fallback={<p className="p-6" role="status">Loading property…</p>}><ListingDetailPage /></Suspense>} />
+      <Route path="/p/:id" element={<Suspense fallback={<p className="p-6" role="status">Loading property…</p>}><ListingDetailPage /></Suspense>} />
+      <Route path="/s/:code" element={<Suspense fallback={<p className="p-6" role="status">Loading property…</p>}><ListingDetailPage /></Suspense>} />
 
-      <Route path="/marketing" element={<ProtectedRoute><MarketingPage /></ProtectedRoute>} />
-      <Route path="/marketing/crm" element={<ProtectedRoute><CRMPage /></ProtectedRoute>} />
+      <Route path="/marketing" element={<ProtectedRoute><CategoryHubPage forcedCategoryId="marketing" /></ProtectedRoute>} />
+      <Route path="/contacts" element={<ProtectedRoute><Suspense fallback={<Layout title="Address book"><p role="status">Loading contacts…</p></Layout>}><DirectoryPage /></Suspense></ProtectedRoute>} />
+      <Route path="/marketing/crm" element={<ProtectedRoute><Suspense fallback={<Layout title="CRM"><div className="h-1 rounded bg-blue-100" role="status" aria-label="Loading CRM" /></Layout>}><CRMPage /></Suspense></ProtectedRoute>} />
       <Route path="/marketing/crm/lists" element={<ProtectedRoute><CRMMailingListsPage /></ProtectedRoute>} />
-      <Route path="/marketing/crm/:id" element={<ProtectedRoute><CRMContactDetailPage /></ProtectedRoute>} />
+      <Route path="/marketing/crm/:id" element={<ProtectedRoute><Suspense fallback={<Layout title="CRM"><div className="h-1 rounded bg-blue-100" role="status" aria-label="Loading contact" /></Layout>}><CRMContactDetailPage /></Suspense></ProtectedRoute>} />
       <Route path="/marketing/openhouse" element={<Navigate to="/marketing/openhouses" replace />} />
       <Route path="/marketing/openhouses" element={<ProtectedRoute><OpenHousesPage /></ProtectedRoute>} />
-      <Route path="/marketing/brand-marketing-hub" element={<ProtectedRoute><MarketingPage /></ProtectedRoute>} />
+      <Route path="/marketing/campaigns" element={<ProtectedRoute><Suspense fallback={<Layout title="Campaign Studio"><p className="p-6" role="status">Loading Campaign Studio…</p></Layout>}><CampaignStudioPage /></Suspense></ProtectedRoute>} />
+      <Route path="/marketing/campaigns/new" element={<ProtectedRoute><Suspense fallback={<Layout title="Campaign Studio"><p className="p-6" role="status">Loading Campaign Studio…</p></Layout>}><CampaignStudioPage /></Suspense></ProtectedRoute>} />
+      <Route path="/marketing/campaigns/:id" element={<ProtectedRoute><Suspense fallback={<Layout title="Campaign Studio"><p className="p-6" role="status">Loading Campaign Studio…</p></Layout>}><CampaignStudioPage /></Suspense></ProtectedRoute>} />
+      <Route path="/marketing/runs" element={<ProtectedRoute><Suspense fallback={<Layout title="Outreach Runs"><p className="p-6" role="status">Loading Outreach Runs…</p></Layout>}><OutreachRunnerPage /></Suspense></ProtectedRoute>} />
+      <Route path="/marketing/runs/:id" element={<ProtectedRoute><Suspense fallback={<Layout title="Rapid-Send Runner"><p className="p-6" role="status">Loading Runner…</p></Layout>}><OutreachRunnerPage /></Suspense></ProtectedRoute>} />
+      <Route path="/marketing/brand-marketing-hub" element={<ProtectedRoute><Navigate to="/apps?category=marketing" replace /></ProtectedRoute>} />
       <Route path="/marketing/director" element={<ProtectedRoute><DirectorTerminal /></ProtectedRoute>} />
 
       {/* DIRECTOR.EXE Admin */}
       <Route path="/admin/director" element={<ProtectedRoute><AdminDirectorSettings /></ProtectedRoute>} />
 
-      <Route path="/learning" element={<ProtectedRoute><LearningPage /></ProtectedRoute>} />
+      <Route path="/resources/bookmarks" element={<ProtectedRoute><Suspense fallback={<Layout title="Bookmarks"><p className="p-6" role="status">Loading bookmarks…</p></Layout>}><BookmarksPage /></Suspense></ProtectedRoute>} />
+      <Route path="/resources/kb/*" element={<ProtectedRoute><Suspense fallback={<Layout title="Knowledge Base"><p className="p-6" role="status">Loading Knowledge Base…</p></Layout>}><KnowledgeBasePage /></Suspense></ProtectedRoute>} />
+      <Route path="/bookmarks" element={<Navigate to="/resources/bookmarks" replace />} />
+      <Route path="/kb" element={<Navigate to="/resources/kb" replace />} />
+      <Route path="/learning/kb" element={<Navigate to="/resources/kb" replace />} />
+      <Route path="/learning" element={<ProtectedRoute><CategoryHubPage forcedCategoryId="learning" /></ProtectedRoute>} />
       <Route path="/learning/academy" element={<ProtectedRoute><LearningPage /></ProtectedRoute>} />
       <Route path="/learning/license-law" element={<ProtectedRoute><LearningPage /></ProtectedRoute>} />
       <Route path="/learning/broker" element={<ProtectedRoute><BrokerCoursePage /></ProtectedRoute>} />
 
       <Route path="/network" element={<ProtectedRoute><NetworkPage /></ProtectedRoute>} />
+      <Route path="/network/companies/:slug" element={<ProtectedRoute><NetworkCompanyDetailPage /></ProtectedRoute>} />
       <Route path="/network/:id" element={<ProtectedRoute><NetworkContactDetailPage /></ProtectedRoute>} />
       <Route path="/settings" element={<ProtectedRoute><SettingsPage /></ProtectedRoute>} />
-      <Route path="/hr" element={<ProtectedRoute><HRPage /></ProtectedRoute>} />
-      <Route path="/user-management" element={<ProtectedRoute><UserManagementPage /></ProtectedRoute>} />
+      <Route path="/hr" element={<ProtectedRoute><Suspense fallback={<Layout title="Team & HR"><p className="p-6" role="status">Loading people…</p></Layout>}><HRPage /></Suspense></ProtectedRoute>} />
+      <Route path="/executive" element={<ProtectedRoute><Suspense fallback={<Layout title="Executive Scorecard"><p className="p-6" role="status">Loading executive scorecard…</p></Layout>}><ExecutiveScorecardPage /></Suspense></ProtectedRoute>} />
+      <Route path="/user-management" element={<ProtectedRoute><Suspense fallback={<Layout title="Tenant Management"><p className="p-6" role="status">Loading administration…</p></Layout>}><UserManagementPage /></Suspense></ProtectedRoute>} />
       <Route path="/tools/form-filler" element={<ProtectedRoute><FormFillerPage /></ProtectedRoute>} />
+      <Route path="/apps" element={<ProtectedRoute><AppsHubPage /></ProtectedRoute>} />
       <Route path="/apps/:appId" element={<ProtectedRoute><AppIframeShell /></ProtectedRoute>} />
 
       <Route path="/next" element={<ProtectedRoute><Suspense fallback={<p>Loading Next…</p>}><NextPage /></Suspense></ProtectedRoute>} />
