@@ -20,14 +20,17 @@ import { useHRResource } from './hr-resource'
 export function HRProspectDrawer({
   prospectId,
   canWrite,
+  canInvite,
   onClose,
   onChanged,
 }: {
   prospectId: string
   canWrite: boolean
+  canInvite?: boolean
   onClose: () => void
   onChanged: () => void
 }) {
+  const allowInvite = canInvite ?? canWrite
   const { formatDate } = useWorkspaceDateTime()
   const { user } = useAuth()
   const detail = useHRResource<{ prospect: HRRecruitingProspect; events: HRRecruitingEvent[] }>(
@@ -216,7 +219,7 @@ export function HRProspectDrawer({
                 <span className="hr-badge hr-danger-badge">Do Not Contact</span>
               )}
             </div>
-            {canWrite && !prospect.converted_user_id && prospect.stage !== 'invited' && (
+            {allowInvite && !prospect.converted_user_id && prospect.stage !== 'invited' && (
               <button
                 type="button"
                 className="hr-primary-button"

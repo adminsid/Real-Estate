@@ -1,6 +1,7 @@
 // ─── User & Auth ───────────────────────────────────────────────────────────
 export interface User {
   directoryEnabled?: boolean
+  hrDelegated?: boolean
   id: string
   email: string
   name: string

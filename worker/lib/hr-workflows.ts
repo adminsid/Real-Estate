@@ -1,6 +1,8 @@
 import type { D1Database } from '@cloudflare/workers-types'
 import type { AuthSession } from './auth'
 import { HR_STEPS, emptyHRWorkflow, hrProgress, type HRWorkflow, type HRWorkflowAction, type HRWorkflowKind, type HRWorkflows } from '../../src/domain/hr-workflow'
+import type { HRScope } from '../../src/domain/hr-org'
+import { canAccessUserInScope, hrScopePeopleFilter } from './hr-scope'
 
 interface WorkflowRow {
   user_id: string
@@ -102,13 +104,35 @@ async function syncProfileWorkflowStatus(
   }
 }
 
-export async function handleHRWorkflows(request: Request, db: D1Database, session: AuthSession): Promise<Response> {
-  if (!['admin', 'broker'].includes(session.role)) return respond('HR access requires broker or admin role', 403)
+export async function handleHRWorkflows(
+  request: Request,
+  db: D1Database,
+  session: AuthSession,
+  scope?: HRScope
+): Promise<Response> {
+  if (scope) {
+    if (!scope.canReadWorkflows) return respond('HR workflow access denied', 403)
+    if (request.method !== 'GET' && !scope.canWriteWorkflows) {
+      return respond('HR workflow write permission is required', 403)
+    }
+  } else if (!['admin', 'broker'].includes(session.role)) {
+    return respond('HR access requires broker or admin role', 403)
+  }
   const path = new URL(request.url).pathname
   if (path === '/api/hr/workflows' && request.method === 'GET') {
     const ids = new URL(request.url).searchParams.get('user_ids')?.split(',').filter(Boolean).slice(0, 100)
-    const rows = await db.prepare(`SELECT w.* FROM hr_agent_workflows w JOIN users u ON u.id=w.user_id AND u.tenant_id=w.tenant_id
-      WHERE w.tenant_id=? AND u.role IN ('salesperson','broker','assistant')${ids?.length ? ` AND w.user_id IN (${ids.map(() => '?').join(',')})` : ''}`).bind(session.tenantId, ...(ids || [])).all<WorkflowRow>()
+    const scopeFilter = hrScopePeopleFilter(scope, 'p')
+    const joinProfiles = scopeFilter.clause
+      ? ' JOIN hr_member_profiles p ON p.user_id=w.user_id AND p.tenant_id=w.tenant_id'
+      : ''
+    const extraWhere = scopeFilter.clause ? ` AND ${scopeFilter.clause}` : ''
+    const rows = await db
+      .prepare(
+        `SELECT w.* FROM hr_agent_workflows w JOIN users u ON u.id=w.user_id AND u.tenant_id=w.tenant_id${joinProfiles}
+         WHERE w.tenant_id=? AND u.role IN ('salesperson','broker','assistant')${ids?.length ? ` AND w.user_id IN (${ids.map(() => '?').join(',')})` : ''}${extraWhere}`
+      )
+      .bind(session.tenantId, ...(ids || []), ...scopeFilter.params)
+      .all<WorkflowRow>()
     const workflows: HRWorkflows = {}
     for (const row of rows.results) {
       workflows[row.user_id] ||= {}
@@ -138,6 +162,9 @@ export async function handleHRWorkflows(request: Request, db: D1Database, sessio
   const target = await db.prepare("SELECT id FROM users WHERE id=? AND tenant_id=? AND role IN ('salesperson','broker','assistant')")
     .bind(userId, session.tenantId).first<{ id: string }>()
   if (!target) return respond('Team member not found', 404)
+  if (scope && !(await canAccessUserInScope(db, session.tenantId, userId, scope))) {
+    return respond('Team member is outside your managed HR scope', 403)
+  }
   if (Number(request.headers.get('Content-Length') || 0) > 8192) return respond('Request too large', 413)
   let action: unknown
   try { action = await request.json() } catch { return respond('Invalid JSON', 400) }

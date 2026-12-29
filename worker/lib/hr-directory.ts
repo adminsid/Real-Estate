@@ -86,6 +86,8 @@ export interface EnhancedDirectoryOptions {
   useFts?: boolean
   sopRevision?: string
   currentYear?: number
+  scopeClause?: string | null
+  scopeParams?: string[]
 }
 
 // Scale-ready query builder joining hr_member_profiles, hr_offices, and hr_teams
@@ -108,6 +110,11 @@ export function hrEnhancedDirectoryQuery(
 
   if (url.searchParams.get('team') === '1') {
     clauses.push("u.role IN ('salesperson','broker','assistant')")
+  }
+
+  if (options.scopeClause) {
+    clauses.push(options.scopeClause)
+    if (options.scopeParams?.length) params.push(...options.scopeParams)
   }
 
   const search = url.searchParams.get('q')?.trim()

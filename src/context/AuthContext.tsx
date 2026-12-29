@@ -60,6 +60,7 @@ function normalizeUser(raw: any): User {
   return {
     id: raw.id,
     directoryEnabled: raw.directoryEnabled === true,
+    hrDelegated: raw.hrDelegated === true,
     email: raw.email,
     name: raw.name,
     role: raw.role,

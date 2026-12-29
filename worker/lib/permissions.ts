@@ -21,6 +21,8 @@ export type Module =
   | 'storage'
   | 'reports'
   | 'hr'
+  | 'hr.recruiting'
+  | 'hr.compliance'
   | 'executive'
   | 'settings.tenant'
   | 'settings.user'
@@ -44,6 +46,8 @@ const ROLE_DEFAULTS: Record<string, PermSet | '*'> = {
     storage:          ['read', 'write', 'delete'],
     reports:          ['read', 'export'],
     hr:               ['read', 'write'],
+    'hr.recruiting':  ['read', 'write'],
+    'hr.compliance':  ['read', 'write'],
     executive:        ['read', 'write', 'export'],
     'settings.tenant': ['read', 'write'],
     'settings.user':  ['read', 'write'],

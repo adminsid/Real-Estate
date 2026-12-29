@@ -10,6 +10,7 @@ import {
   type DosProspectRow,
   type HRRecruitingEvent,
   type HRRecruitingProspect,
+  type HRScope,
   type RecruitingStage,
 } from '../../src/domain/hr-org'
 import { ensureMemberProfile, syncHrSearchRow } from './hr-org'
@@ -307,12 +308,23 @@ export async function handleHRRecruiting(
   request: Request,
   env: HRRecruitingEnv,
   session: AuthSession,
-  canWrite: boolean
+  canWrite: boolean,
+  scope?: HRScope
 ): Promise<Response | null> {
   const url = new URL(request.url)
   const path = url.pathname
   const method = request.method
   const db = env.DB
+  const effectiveWrite = scope ? scope.canWriteRecruiting : canWrite
+  const effectiveInvite = scope ? scope.canInvite : canWrite
+  const officeScoped =
+    scope?.kind === 'branch_manager' && scope.managedOfficeIds.length > 0
+      ? scope.managedOfficeIds
+      : null
+
+  if (scope && !scope.canReadRecruiting) {
+    return respond('Recruiting access is not enabled for your HR scope', 403)
+  }
 
   // ── GET /api/hr/dos/prospects — Search NY DOS Mirror (or live fallback) ────
   if (path === '/api/hr/dos/prospects' && method === 'GET') {
@@ -397,7 +409,11 @@ export async function handleHRRecruiting(
     }
 
     const officeId = url.searchParams.get('office_id')?.trim()
-    if (officeId) {
+    if (officeScoped) {
+      const allowed = officeId && officeScoped.includes(officeId) ? [officeId] : officeScoped
+      clauses.push(`p.target_office_id IN (${allowed.map(() => '?').join(',')})`)
+      params.push(...allowed)
+    } else if (officeId) {
       clauses.push('p.target_office_id = ?')
       params.push(officeId)
     }
@@ -453,9 +469,11 @@ export async function handleHRRecruiting(
         .first<{ cnt: number }>(),
       db
         .prepare(
-          `SELECT stage, COUNT(*) AS cnt FROM hr_recruiting_prospects WHERE tenant_id = ? GROUP BY stage`
+          `SELECT stage, COUNT(*) AS cnt FROM hr_recruiting_prospects WHERE tenant_id = ?${
+            officeScoped ? ` AND target_office_id IN (${officeScoped.map(() => '?').join(',')})` : ''
+          } GROUP BY stage`
         )
-        .bind(session.tenantId)
+        .bind(session.tenantId, ...(officeScoped || []))
         .all<{ stage: RecruitingStage; cnt: number }>(),
     ])
 
@@ -474,7 +492,7 @@ export async function handleHRRecruiting(
 
   // ── POST /api/hr/recruiting — Add recruiting prospect ──────────────────────
   if (path === '/api/hr/recruiting' && method === 'POST') {
-    if (!canWrite) return respond('HR write permission is required', 403)
+    if (!effectiveWrite) return respond('HR write permission is required', 403)
     const body = await request.json<{
       fullName?: string
       email?: string | null
@@ -555,7 +573,11 @@ export async function handleHRRecruiting(
         isoDate(body.licenseExpirationDate),
         licenseNumber ? now : null,
         targetRole,
-        body.targetOfficeId || null,
+        officeScoped
+          ? body.targetOfficeId && officeScoped.includes(body.targetOfficeId)
+            ? body.targetOfficeId
+            : officeScoped[0]
+          : body.targetOfficeId || null,
         body.targetTeamId || null,
         body.targetCareerTier || null,
         body.assignedRecruiterId || session.userId,
@@ -614,17 +636,23 @@ export async function handleHRRecruiting(
         .all<HRRecruitingEvent>(),
     ])
     if (!prospect) return respond('Prospect not found', 404)
+    if (officeScoped && (!prospect.target_office_id || !officeScoped.includes(prospect.target_office_id))) {
+      return respond('Prospect is outside your managed office scope', 403)
+    }
     return respond({ prospect, events: events.results || [] })
   }
 
   if (itemMatch && method === 'PATCH') {
-    if (!canWrite) return respond('HR write permission is required', 403)
+    if (!effectiveWrite) return respond('HR write permission is required', 403)
     const id = itemMatch[1]
     const current = await db
       .prepare('SELECT * FROM hr_recruiting_prospects WHERE id = ? AND tenant_id = ?')
       .bind(id, session.tenantId)
       .first<HRRecruitingProspect>()
     if (!current) return respond('Prospect not found', 404)
+    if (officeScoped && (!current.target_office_id || !officeScoped.includes(current.target_office_id))) {
+      return respond('Prospect is outside your managed office scope', 403)
+    }
 
     const body = await request.json<{
       revision?: number
@@ -659,6 +687,14 @@ export async function handleHRRecruiting(
       body.targetRole && ['salesperson', 'broker', 'assistant'].includes(body.targetRole)
         ? body.targetRole
         : current.target_role
+
+    if (
+      officeScoped &&
+      body.targetOfficeId !== undefined &&
+      (!body.targetOfficeId || !officeScoped.includes(body.targetOfficeId))
+    ) {
+      return respond('Cannot move prospect outside your managed office scope', 403)
+    }
 
     const res = await db
       .prepare(
@@ -719,13 +755,16 @@ export async function handleHRRecruiting(
   // ── POST /api/hr/recruiting/:id/events — Log outreach or note ──────────────
   const eventsMatch = path.match(/^\/api\/hr\/recruiting\/([^/]+)\/events$/)
   if (eventsMatch && method === 'POST') {
-    if (!canWrite) return respond('HR write permission is required', 403)
+    if (!effectiveWrite) return respond('HR write permission is required', 403)
     const id = eventsMatch[1]
     const prospect = await db
-      .prepare('SELECT id, stage, do_not_contact FROM hr_recruiting_prospects WHERE id = ? AND tenant_id = ?')
+      .prepare('SELECT id, stage, do_not_contact, target_office_id FROM hr_recruiting_prospects WHERE id = ? AND tenant_id = ?')
       .bind(id, session.tenantId)
-      .first<{ id: string; stage: RecruitingStage; do_not_contact: number }>()
+      .first<{ id: string; stage: RecruitingStage; do_not_contact: number; target_office_id: string | null }>()
     if (!prospect) return respond('Prospect not found', 404)
+    if (officeScoped && (!prospect.target_office_id || !officeScoped.includes(prospect.target_office_id))) {
+      return respond('Prospect is outside your managed office scope', 403)
+    }
 
     const body = await request.json<{
       eventType?: 'outreach_logged' | 'nyceacademy_invite' | 'note'
@@ -791,13 +830,16 @@ export async function handleHRRecruiting(
   // ── POST /api/hr/recruiting/:id/invite — 1-Click Convert to Workspace Invite
   const inviteMatch = path.match(/^\/api\/hr\/recruiting\/([^/]+)\/invite$/)
   if (inviteMatch && method === 'POST') {
-    if (!canWrite) return respond('HR write permission is required', 403)
+    if (!effectiveInvite) return respond('HR invitation permission is required', 403)
     const id = inviteMatch[1]
     const prospect = await db
       .prepare('SELECT * FROM hr_recruiting_prospects WHERE id = ? AND tenant_id = ?')
       .bind(id, session.tenantId)
       .first<HRRecruitingProspect>()
     if (!prospect) return respond('Prospect not found', 404)
+    if (officeScoped && (!prospect.target_office_id || !officeScoped.includes(prospect.target_office_id))) {
+      return respond('Prospect is outside your managed office scope', 403)
+    }
     if (prospect.do_not_contact === 1) return respond('Cannot invite a prospect marked Do Not Contact', 400)
     if (prospect.converted_user_id) return respond('This prospect has already joined the workspace', 409)
 
@@ -819,8 +861,8 @@ export async function handleHRRecruiting(
         ? body.role
         : prospect.target_role || 'salesperson'
 
-    if (session.role === 'broker' && roleAtLeast(role, 'broker')) {
-      return respond('Brokers cannot invite admin or broker-level users', 403)
+    if (session.role !== 'admin' && roleAtLeast(role, 'broker')) {
+      return respond('Only admins can invite broker or admin-level users', 403)
     }
 
     const existingUser = await db

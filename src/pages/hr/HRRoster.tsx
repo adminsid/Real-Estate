@@ -1,17 +1,21 @@
 import { useWorkspaceDateTime } from '@/hooks/useWorkspaceDateTime'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { Search } from 'lucide-react'
+import { Download, Search } from 'lucide-react'
 import { UserAvatar } from '@/components/common/UserAvatar'
 import { Pagination } from '@/components/common/Pagination'
 import { SkeletonTable } from '@/components/common/SkeletonLoader'
+import { apiFetch } from '@/utils/api'
 import { hrProgress, HR_STEPS, type HRWorkflows } from '@/domain/hr-workflow'
 import {
   CAREER_TIERS,
   CURRENT_SOP_REVISION,
+  buildHrRosterCsv,
   careerTierLabel,
   dosStatusLabel,
+  type HRBulkAction,
   type HROffice,
+  type HRScope,
   type HRTeam,
 } from '@/domain/hr-org'
 import { useHRResource, useHRSearch } from './hr-resource'
@@ -29,13 +33,23 @@ const EXCEPTION_LABELS: Record<string, string> = {
 export function HRRoster({
   onSelect,
   mode = 'people',
+  scope,
+  onBulkUpdated,
 }: {
   onSelect: (person: HRUser) => void
   mode?: 'people' | 'workflow' | 'access'
+  scope?: HRScope
+  onBulkUpdated?: () => void
 }) {
   const { formatDate } = useWorkspaceDateTime()
   const [params, setParams] = useSearchParams()
   const [filters, setFilters] = useState(false)
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set())
+  const [bulkOfficeId, setBulkOfficeId] = useState('')
+  const [bulkTeamId, setBulkTeamId] = useState('')
+  const [bulkBusy, setBulkBusy] = useState(false)
+  const [bulkNotice, setBulkNotice] = useState<{ tone: 'info' | 'error'; text: string } | null>(null)
+  const selectable = mode !== 'access'
   const set = (key: string, value: string) =>
     setParams(
       (previous) => {
@@ -85,6 +99,97 @@ export function HRRoster({
   ].filter((key) => params.get(key)).length
   const activeException = params.get('exception') || ''
   const currentYear = new Date().getFullYear()
+  const queryKey = query.toString()
+
+  useEffect(() => {
+    setSelectedIds(new Set())
+  }, [queryKey, mode])
+
+  const allOnPageSelected =
+    selectable && people.length > 0 && people.every((person) => selectedIds.has(person.id))
+
+  function toggleOne(id: string) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  function toggleAllOnPage() {
+    setSelectedIds((prev) => {
+      const next = new Set(prev)
+      if (allOnPageSelected) {
+        people.forEach((p) => next.delete(p.id))
+      } else {
+        people.forEach((p) => next.add(p.id))
+      }
+      return next
+    })
+  }
+
+  async function runBulkAction(payload: HRBulkAction, successLabel: string) {
+    if (bulkBusy || !payload.userIds.length) return
+    setBulkBusy(true)
+    setBulkNotice(null)
+    try {
+      const data = await apiFetch<{ updatedCount: number; skippedCount: number }>(
+        '/api/hr/users/bulk',
+        {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }
+      )
+      setSelectedIds(new Set())
+      setBulkOfficeId('')
+      setBulkTeamId('')
+      setBulkNotice({
+        tone: 'info',
+        text: `${successLabel}: updated ${data.updatedCount} member${data.updatedCount === 1 ? '' : 's'}.`,
+      })
+      resource.refresh()
+      workflow.refresh()
+      onBulkUpdated?.()
+    } catch (err) {
+      setBulkNotice({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Bulk update failed.',
+      })
+    } finally {
+      setBulkBusy(false)
+    }
+  }
+
+  function exportCsv(subset?: HRUser[]) {
+    const targetPeople = subset && subset.length > 0 ? subset : people
+    if (!targetPeople.length) return
+    const csv = buildHrRosterCsv(
+      targetPeople.map((p) => ({
+        name: p.name,
+        email: p.email,
+        role: p.role,
+        office: p.hr_office_name,
+        team: p.hr_team_name,
+        careerTier: p.hr_career_tier,
+        dosStatus: p.hr_dos_status,
+        licenseNumber: p.license_number,
+        licenseExpiration: p.license_expiration_date,
+        sopRevision: p.hr_sop_revision_ack,
+        w9Status: p.hr_w9_status,
+        trainingHoursYtd: p.hr_training_hours_ytd,
+      }))
+    )
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `prime-america-hr-roster-${new Date().toISOString().slice(0, 10)}.csv`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    URL.revokeObjectURL(url)
+  }
 
   const rows = people.map((person) => {
     const state = workflow.data?.workflows[person.id]?.[kind]
@@ -326,8 +431,168 @@ export function HRRoster({
             : 'Loading people…'}
           {resource.refreshing ? ' · Updating…' : ''}
         </span>
-        {mode === 'workflow' && <span className="capitalize">{kind}</span>}
+        <div className="hr-heading-actions">
+          {mode === 'workflow' && <span className="capitalize">{kind}</span>}
+          {selectable && rows.length > 0 && selectedIds.size === 0 && (
+            <button type="button" className="hr-text-button" onClick={() => exportCsv()}>
+              <Download size={14} aria-hidden="true" />
+              Export page CSV
+            </button>
+          )}
+        </div>
       </div>
+      {selectable && selectedIds.size > 0 && (
+        <div className="hr-bulk-bar" role="region" aria-label="Bulk actions">
+          <strong>
+            {selectedIds.size} member{selectedIds.size === 1 ? '' : 's'} selected
+          </strong>
+          <div className="hr-bulk-actions">
+            {scope?.kind === 'full' && offices.length > 0 && (
+              <>
+                <select
+                  aria-label="Target office for bulk assignment"
+                  value={bulkOfficeId}
+                  onChange={(e) => setBulkOfficeId(e.target.value)}
+                  disabled={bulkBusy}
+                >
+                  <option value="">Assign office…</option>
+                  {offices.map((o) => (
+                    <option key={o.id} value={o.id}>
+                      {o.name}
+                    </option>
+                  ))}
+                  <option value="__clear__">Clear office</option>
+                </select>
+                {bulkOfficeId && (
+                  <button
+                    type="button"
+                    className="hr-primary-button"
+                    disabled={bulkBusy}
+                    onClick={() =>
+                      runBulkAction(
+                        {
+                          action: 'assign_office',
+                          userIds: Array.from(selectedIds),
+                          officeId: bulkOfficeId === '__clear__' ? null : bulkOfficeId,
+                        },
+                        'Office assignment'
+                      )
+                    }
+                  >
+                    Apply
+                  </button>
+                )}
+              </>
+            )}
+            {(scope?.kind === 'full' || scope?.kind === 'branch_manager') && teams.length > 0 && (
+              <>
+                <select
+                  aria-label="Target team for bulk assignment"
+                  value={bulkTeamId}
+                  onChange={(e) => setBulkTeamId(e.target.value)}
+                  disabled={bulkBusy}
+                >
+                  <option value="">Assign team…</option>
+                  {teams.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name}
+                    </option>
+                  ))}
+                  <option value="__clear__">Clear team</option>
+                </select>
+                {bulkTeamId && (
+                  <button
+                    type="button"
+                    className="hr-primary-button"
+                    disabled={bulkBusy}
+                    onClick={() =>
+                      runBulkAction(
+                        {
+                          action: 'assign_team',
+                          userIds: Array.from(selectedIds),
+                          teamId: bulkTeamId === '__clear__' ? null : bulkTeamId,
+                        },
+                        'Team assignment'
+                      )
+                    }
+                  >
+                    Apply
+                  </button>
+                )}
+              </>
+            )}
+            {scope?.canWriteCompliance && (
+              <button
+                type="button"
+                className="hr-text-button"
+                disabled={bulkBusy}
+                onClick={() =>
+                  runBulkAction(
+                    {
+                      action: 'ack_sop',
+                      userIds: Array.from(selectedIds),
+                      sopRevision: CURRENT_SOP_REVISION,
+                    },
+                    `SOP Rev ${CURRENT_SOP_REVISION} acknowledged`
+                  )
+                }
+              >
+                Mark SOP v{CURRENT_SOP_REVISION} Ack
+              </button>
+            )}
+            {scope?.canBulkEdit && (
+              <button
+                type="button"
+                className="hr-text-button"
+                disabled={bulkBusy}
+                onClick={() =>
+                  runBulkAction(
+                    {
+                      action: 'start_onboarding',
+                      userIds: Array.from(selectedIds),
+                    },
+                    'Onboarding started'
+                  )
+                }
+              >
+                Start Onboarding
+              </button>
+            )}
+            <button
+              type="button"
+              className="hr-text-button"
+              disabled={bulkBusy}
+              onClick={() => exportCsv(people.filter((p) => selectedIds.has(p.id)))}
+            >
+              <Download size={14} aria-hidden="true" />
+              Export CSV
+            </button>
+            <button
+              type="button"
+              className="hr-text-button"
+              disabled={bulkBusy}
+              onClick={() => setSelectedIds(new Set())}
+            >
+              Clear
+            </button>
+          </div>
+        </div>
+      )}
+      {bulkNotice && (
+        <div
+          className={bulkNotice.tone === 'error' ? 'hr-notice' : 'hr-active-filter-bar'}
+          role={bulkNotice.tone === 'error' ? 'alert' : 'status'}
+        >
+          <span>{bulkNotice.text}</span>
+          <button
+            type="button"
+            className="hr-text-button"
+            onClick={() => setBulkNotice(null)}
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
       {resource.error && (
         <div className="hr-notice" role="alert">
           {resource.error}
@@ -349,9 +614,19 @@ export function HRRoster({
       ) : (
         <>
           <div className="hr-table-wrap">
-            <table className="hr-people-table">
+            <table className={`hr-people-table${selectable ? ' hr-selectable' : ''}`}>
               <thead>
                 <tr>
+                  {selectable && (
+                    <th scope="col" className="hr-check-col">
+                      <input
+                        type="checkbox"
+                        aria-label="Select all members on this page"
+                        checked={allOnPageSelected}
+                        onChange={toggleAllOnPage}
+                      />
+                    </th>
+                  )}
                   <th scope="col">Person</th>
                   <th scope="col">{mode === 'access' ? 'Role' : 'Office / Team'}</th>
                   <th scope="col">
@@ -370,6 +645,16 @@ export function HRRoster({
               <tbody>
                 {rows.map(({ person, progress, nextStep, dosStatus, sopCurrent, trainingDone, license }) => (
                   <tr key={person.id}>
+                    {selectable && (
+                      <td className="hr-check-col">
+                        <input
+                          type="checkbox"
+                          aria-label={`Select ${person.name}`}
+                          checked={selectedIds.has(person.id)}
+                          onChange={() => toggleOne(person.id)}
+                        />
+                      </td>
+                    )}
                     <td>
                       <div className="hr-person">
                         <UserAvatar

@@ -4,7 +4,7 @@ import { useSearchParams } from 'react-router-dom'
 import { useAuth } from '@/context/AuthContext'
 import { Layout } from '@/components/layout/Layout'
 import { apiFetch } from '@/utils/api'
-import type { HRSummary } from '@/domain/hr-org'
+import type { HRScope, HRSummary } from '@/domain/hr-org'
 import { HRTabs } from './HRTabs'
 import { HRRoster } from './HRRoster'
 import { HRMemberDrawer } from './HRMemberDrawer'
@@ -25,7 +25,7 @@ export function HRPage() {
   const { user, can, branding } = useAuth()
   const [params, setParams] = useSearchParams()
   const requested = params.get('area') || params.get('tab')
-  const area: Area =
+  const requestedArea: Area =
     requested === 'workflows' || requested === 'onboarding'
       ? 'workflows'
       : requested === 'invitations' || requested === 'recruiting'
@@ -38,9 +38,48 @@ export function HRPage() {
   const [showSync, setShowSync] = useState(false)
   const [showOrg, setShowOrg] = useState(false)
   const [lastRosterSync, setLastRosterSync] = useState<string>()
-  const summaryRes = useHRResource<{ summary: HRSummary }>('/api/hr/summary')
+
+  const hasFullFallback = Boolean(
+    user && ['admin', 'broker'].includes(user.role) && can('hr', 'read')
+  )
+  const hasPotentialAccess = Boolean(
+    user &&
+      (hasFullFallback ||
+        can('hr.recruiting', 'read') ||
+        can('hr.compliance', 'read') ||
+        user.hrDelegated)
+  )
+
+  const scopeRes = useHRResource<{ scope: HRScope }>(hasPotentialAccess ? '/api/hr/scope' : null)
+  const scope: HRScope | null =
+    scopeRes.data?.scope ||
+    (hasFullFallback
+      ? {
+          kind: 'full',
+          label: user?.role === 'admin' ? 'Brokerage Admin' : 'Broker of Record',
+          canReadPeople: true,
+          canWriteProfile: can('hr', 'write'),
+          canWriteCompliance: can('hr', 'write'),
+          canWriteCoaching: can('hr', 'write'),
+          canManageOrg: can('hr', 'write'),
+          canReadWorkflows: true,
+          canWriteWorkflows: can('hr', 'write'),
+          canReadRecruiting: true,
+          canWriteRecruiting: can('hr', 'write'),
+          canInvite: can('hr', 'write'),
+          canReadCompensation: true,
+          canBulkEdit: can('hr', 'write'),
+          canSyncRoster: can('hr', 'write'),
+          managedOfficeIds: [],
+          managedTeamIds: [],
+        }
+      : null)
+
+  const summaryRes = useHRResource<{ summary: HRSummary }>(
+    scope && scope.kind !== 'none' ? '/api/hr/summary' : null
+  )
   const linked = useHRResource<{ user: HRUser }>(
-    params.get('person')
+    scope && scope.kind !== 'none' && params.get('person')
       ? `/api/hr/users/${encodeURIComponent(params.get('person')!)}?compact=1`
       : null
   )
@@ -101,12 +140,31 @@ export function HRPage() {
     )
   }
 
-  if (!user || !['admin', 'broker'].includes(user.role) || !can('hr', 'read'))
+  if (!user || !hasPotentialAccess || scope?.kind === 'none')
     return (
       <Layout title="Team & HR">
         <p className="p-6">You don't have access to Team &amp; HR.</p>
       </Layout>
     )
+
+  if (!scope)
+    return (
+      <Layout title="Team & HR">
+        <p className="p-6 hr-secondary" role="status">
+          Loading HR permissions…
+        </p>
+      </Layout>
+    )
+
+  const tabOptions: Array<[Area, string]> = []
+  if (scope.canReadPeople) tabOptions.push(['people', 'People'])
+  if (scope.canReadWorkflows) tabOptions.push(['workflows', 'Workflows'])
+  if (scope.canReadRecruiting) tabOptions.push(['invitations', 'Recruiting & Invitations'])
+  if (scope.canReadCompensation) tabOptions.push(['compensation', 'Compensation'])
+
+  const area: Area = tabOptions.some(([id]) => id === requestedArea)
+    ? requestedArea
+    : (tabOptions[0]?.[0] ?? 'people')
 
   const activeException = params.get('exception') || ''
 
@@ -115,20 +173,31 @@ export function HRPage() {
       <div className="hr-page space-y-5">
         <div className="hr-page-heading">
           <div>
-            <h2>Team &amp; HR</h2>
+            <div className="hr-heading-title-row">
+              <h2>Team &amp; HR</h2>
+              {scope.kind !== 'full' && (
+                <span className="hr-badge hr-pill-info">{scope.label}</span>
+              )}
+            </div>
             <p>
-              Offices, teams, NY DOS compliance, coaching, and recruiting across your brokerage.
+              {scope.kind === 'full'
+                ? 'Offices, teams, NY DOS compliance, coaching, and recruiting across your brokerage.'
+                : `Scoped workspace view — ${scope.label}.`}
             </p>
           </div>
           <div className="hr-heading-actions">
-            <button className="hr-text-button" onClick={() => setShowOrg(true)}>
-              Offices &amp; teams
-              {summary ? ` (${summary.officesCount}/${summary.teamsCount})` : ''}
-            </button>
-            <button className="hr-text-button" onClick={() => setShowSync(true)}>
-              Sync DOS roster
-            </button>
-            {area !== 'invitations' && can('hr', 'write') && (
+            {(scope.canManageOrg || scope.kind === 'branch_manager') && (
+              <button className="hr-text-button" onClick={() => setShowOrg(true)}>
+                Offices &amp; teams
+                {summary ? ` (${summary.officesCount}/${summary.teamsCount})` : ''}
+              </button>
+            )}
+            {scope.canSyncRoster && (
+              <button className="hr-text-button" onClick={() => setShowSync(true)}>
+                Sync DOS roster
+              </button>
+            )}
+            {area !== 'invitations' && scope.kind === 'full' && scope.canWriteProfile && (
               <button className="hr-primary-button" onClick={() => setCreate(true)}>
                 Add team member
               </button>
@@ -182,26 +251,23 @@ export function HRPage() {
               <strong>{summary.trainingPct}%</strong> Training YTD ({summary.trainingCompleted}/
               {summary.trainingEligible})
             </button>
-            <button
-              type="button"
-              className={`hr-exception-pill ${summary.recruitingFollowUpsDue > 0 ? 'hr-pill-info' : ''}`}
-              onClick={jumpToRecruitingFollowUps}
-            >
-              <strong>{summary.activeProspects}</strong> Recruiting
-              {summary.recruitingFollowUpsDue > 0
-                ? ` (${summary.recruitingFollowUpsDue} due)`
-                : ''}
-            </button>
+            {scope.canReadRecruiting && (
+              <button
+                type="button"
+                className={`hr-exception-pill ${summary.recruitingFollowUpsDue > 0 ? 'hr-pill-info' : ''}`}
+                onClick={jumpToRecruitingFollowUps}
+              >
+                <strong>{summary.activeProspects}</strong> Recruiting
+                {summary.recruitingFollowUpsDue > 0
+                  ? ` (${summary.recruitingFollowUpsDue} due)`
+                  : ''}
+              </button>
+            )}
           </div>
         )}
 
         <HRTabs
-          options={[
-            ['people', 'People'],
-            ['workflows', 'Workflows'],
-            ['invitations', 'Recruiting & Invitations'],
-            ['compensation', 'Compensation'],
-          ]}
+          options={tabOptions}
           value={area}
           onChange={change}
           label="HR sections"
@@ -214,15 +280,28 @@ export function HRPage() {
         )}
         <div id="hr-section-panel" role="tabpanel" aria-labelledby={`hr-section-panel-${area}`}>
           {(area === 'people' || area === 'workflows') && (
-            <HRRoster mode={area === 'workflows' ? 'workflow' : 'people'} onSelect={setSelected} />
+            <HRRoster
+              mode={area === 'workflows' ? 'workflow' : 'people'}
+              scope={scope}
+              onSelect={setSelected}
+              onBulkUpdated={() => {
+                refresh()
+                summaryRes.refresh()
+              }}
+            />
           )}
-          {area === 'invitations' && <HRInvitations onSummaryChange={summaryRes.refresh} />}
-          {area === 'compensation' && <CompensationDirectory agentId={params.get('agent') || ''} />}
+          {area === 'invitations' && scope.canReadRecruiting && (
+            <HRInvitations scope={scope} onSummaryChange={summaryRes.refresh} />
+          )}
+          {area === 'compensation' && scope.canReadCompensation && (
+            <CompensationDirectory agentId={params.get('agent') || ''} />
+          )}
         </div>
         {(selected || linked.data?.user) && (
           <HRMemberDrawer
             key={(selected || linked.data!.user).id}
             person={selected || linked.data!.user}
+            scope={scope}
             onClose={() => {
               setSelected(null)
               setParams(
@@ -245,7 +324,7 @@ export function HRPage() {
             }}
           />
         )}
-        {create && (
+        {create && scope.kind === 'full' && (
           <HRCreateUser
             onClose={() => setCreate(false)}
             onCreated={() => {
@@ -256,7 +335,7 @@ export function HRPage() {
         )}
         {showOrg && (
           <HROrgManagerDialog
-            canWrite={can('hr', 'write')}
+            canWrite={scope.canManageOrg}
             onClose={() => setShowOrg(false)}
             onChanged={() => {
               refresh()
@@ -264,11 +343,11 @@ export function HRPage() {
             }}
           />
         )}
-        {showSync && (
+        {showSync && scope.canSyncRoster && (
           <HRRosterSync
             companyLicense={branding.companyLicenseNumber}
             lastSyncedAt={lastRosterSync || branding.companyLicenseSyncedAt}
-            canSync={can('hr', 'write')}
+            canSync={scope.canSyncRoster}
             onClose={() => setShowSync(false)}
             onSynced={(result) => {
               refresh()

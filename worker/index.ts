@@ -19,6 +19,12 @@ import { handleUserOnboarding } from './lib/user-onboarding'
 import { handleHRWorkflows } from './lib/hr-workflows'
 import { handleHROrg, syncHrSearchRow } from './lib/hr-org'
 import { handleHRRecruiting, hydrateAcceptedInvitation } from './lib/hr-recruiting'
+import {
+  canAccessUserInScope,
+  hasDelegatedHrAccess,
+  hrScopePeopleFilter,
+  resolveHRScope,
+} from './lib/hr-scope'
 import { handleExecutive } from './lib/executive'
 import { navigationCounts } from './lib/navigation-counts'
 import { searchStateLicenses } from './lib/state-licenses'
@@ -1718,7 +1724,11 @@ async function handleApi(request: Request, env: Env, path: string, url: URL, ctx
     const tenant = await getTenant(env.DB, user.tenant_id)
 
     return ok({
-      user: { ...safeUser(user), directoryEnabled: !session.impersonatedBy && await directoryVisible(env, user, permissions) },
+      user: {
+        ...safeUser(user),
+        directoryEnabled: !session.impersonatedBy && await directoryVisible(env, user, permissions),
+        hrDelegated: !session.impersonatedBy && await hasDelegatedHrAccess(env.DB, user, permissions),
+      },
       permissions,
       tenant,
       impersonating: session.impersonatedBy
@@ -2559,30 +2569,33 @@ async function handleApi(request: Request, env: Env, path: string, url: URL, ctx
 
   if (path.startsWith('/api/hr/')) {
     const session = await requireAuth(request, env.JWT_SECRET, env.DB)
-    // Most HR routes require admin/broker, EXCEPT stopping impersonation (since you might be impersonating a salesperson)
-    if (path !== '/api/hr/impersonate/stop') {
-      if (!roleAtLeast(session.role, 'broker') || !(await can(session.userId, session.role, 'hr', 'read', env.DB))) {
-        throw forbiddenError('HR access requires broker or admin role with HR permissions')
-      }
+
+    // Stopping impersonation must work even while impersonating a salesperson
+    if (path === '/api/hr/impersonate/stop' && method === 'POST') {
+      const { cookieHeader } = await stopImpersonation(session, env.DB, env.JWT_SECRET)
+      return json({ success: true, message: 'Impersonation ended' }, 200, { 'Set-Cookie': cookieHeader })
+    }
+
+    const hrScope = await resolveHRScope(env.DB, session)
+    if (hrScope.kind === 'none') {
+      throw forbiddenError('HR access requires broker, admin, or delegated HR scope')
     }
 
     if (path === '/api/hr/workflows' || path.startsWith('/api/hr/workflows/')) {
-      if (method !== 'GET' && !(await can(session.userId, session.role, 'hr', 'write', env.DB))) {
-        throw forbiddenError('HR write permission is required to update shared checklists')
-      }
-      return handleHRWorkflows(request, env.DB, session)
+      return handleHRWorkflows(request, env.DB, session, hrScope)
     }
 
     if (
+      path === '/api/hr/scope' ||
       path === '/api/hr/summary' ||
+      path === '/api/hr/users/bulk' ||
       path === '/api/hr/offices' ||
       path.startsWith('/api/hr/offices/') ||
       path === '/api/hr/teams' ||
       path.startsWith('/api/hr/teams/') ||
       /^\/api\/hr\/users\/[^/]+\/(profile|training|coaching)(\/[^/]+)?$/.test(path)
     ) {
-      const canWrite = await can(session.userId, session.role, 'hr', 'write', env.DB)
-      const orgResponse = await handleHROrg(request, env.DB, session, canWrite)
+      const orgResponse = await handleHROrg(request, env.DB, session, hrScope)
       if (orgResponse) return orgResponse
     }
 
@@ -2591,9 +2604,146 @@ async function handleApi(request: Request, env: Env, path: string, url: URL, ctx
       path === '/api/hr/recruiting' ||
       path.startsWith('/api/hr/recruiting/')
     ) {
-      const canWrite = await can(session.userId, session.role, 'hr', 'write', env.DB)
-      const recruitingResponse = await handleHRRecruiting(request, env, session, canWrite)
+      const recruitingResponse = await handleHRRecruiting(request, env, session, hrScope.canWriteRecruiting, hrScope)
       if (recruitingResponse) return recruitingResponse
+    }
+
+    // GET /api/hr/users — scoped list of users in tenant
+    if (path === '/api/hr/users' && method === 'GET') {
+      if (!hrScope.canReadPeople) {
+        throw forbiddenError('HR directory read permission is required')
+      }
+      const extended = await hasHrExtendedTables(env.DB)
+      if (extended) {
+        const peopleFilter = hrScopePeopleFilter(hrScope, 'p')
+        const directory = hrEnhancedDirectoryQuery(url, session.tenantId, {
+          useFts: true,
+          scopeClause: peopleFilter.clause,
+          scopeParams: peopleFilter.params,
+        })
+        const rowBindings = directory.usesCursor
+          ? [...directory.params, directory.limit]
+          : [...directory.params, directory.limit, directory.offset]
+        const [rows, count] = await Promise.all([
+          env.DB.prepare(directory.rows).bind(...rowBindings).all<UserRow>(),
+          env.DB.prepare(directory.count).bind(...directory.countParams).all<{ cnt: number }>(),
+        ])
+        const users = rows.results.map(safeUser)
+        const last = rows.results[rows.results.length - 1]
+        const nextCursor =
+          rows.results.length === directory.limit && last
+            ? `${directory.sortMode === 'name' ? last.name : last.created_at}|${last.id}`
+            : null
+        return ok({
+          users,
+          total: count.results[0]?.cnt ?? 0,
+          page: directory.page,
+          limit: directory.limit,
+          nextCursor,
+        })
+      }
+      if (hrScope.kind !== 'full') {
+        throw forbiddenError('Scoped HR directory requires org tables')
+      }
+      const directory = hrDirectoryQuery(url, session.tenantId)
+      const [rows, count] = await Promise.all([
+        env.DB.prepare(directory.rows).bind(...directory.params, directory.limit, directory.offset).all<UserRow>(),
+        env.DB.prepare(directory.count).bind(...directory.params).all<{ cnt: number }>(),
+      ])
+      return ok({ users: rows.results.map(safeUser), total: count.results[0]?.cnt ?? 0, page: directory.page, limit: directory.limit })
+    }
+
+    // GET /api/hr/users/:id — scoped single-member read
+    const userIdMatch = path.match(/^\/api\/hr\/users\/([^/]+)$/)
+    if (userIdMatch && method === 'GET') {
+      const targetId = userIdMatch[1]
+      if (!hrScope.canReadPeople || !(await canAccessUserInScope(env.DB, session.tenantId, targetId, hrScope))) {
+        throw forbiddenError('Team member is outside your HR scope')
+      }
+      const user = await env.DB
+        .prepare('SELECT * FROM users WHERE id = ? AND tenant_id = ?')
+        .bind(targetId, session.tenantId)
+        .first<UserRow>()
+      if (!user) return err('User not found', 404)
+
+      if (url.searchParams.get('compact') === '1') return ok({ user: safeUser(user) })
+      const permissions = hrScope.kind === 'full' ? await serializePermissions(user.id, user.role, env.DB) : {}
+      return ok({ user: safeUser(user), permissions })
+    }
+
+    // GET /api/hr/invitations — recruiting or brokerage HR read
+    if (path === '/api/hr/invitations' && method === 'GET') {
+      if (!hrScope.canReadRecruiting) {
+        throw forbiddenError('HR recruiting read permission is required to view invitations')
+      }
+      const rows = await env.DB
+        .prepare(`SELECT i.*, u.name as invited_by_name FROM invitations i
+                  LEFT JOIN users u ON u.id = i.invited_by
+                  WHERE i.tenant_id = ? AND i.accepted_at IS NULL AND i.expires_at > datetime('now')
+                  ORDER BY i.created_at DESC`)
+        .bind(session.tenantId)
+        .all()
+      return ok({ invitations: rows.results })
+    }
+
+    // POST /api/hr/invitations — send invitation (brokerage HR or recruiter)
+    if (path === '/api/hr/invitations' && method === 'POST') {
+      if (!hrScope.canInvite) {
+        throw forbiddenError('HR invitation permission is required')
+      }
+      const { email, name, role } = await request.json<{ email: string; name?: string; role: string }>()
+      if (!email || !role) return err('Email and role are required')
+
+      const existing = await env.DB
+        .prepare('SELECT id FROM users WHERE email = ? AND tenant_id = ?')
+        .bind(email.toLowerCase(), session.tenantId)
+        .first()
+      if (existing) return err('This email is already a member of your workspace', 409)
+
+      if (session.role !== 'admin' && roleAtLeast(role, 'broker')) {
+        return forbiddenError('Only admins can invite broker or admin-level users')
+      }
+
+      const inviter = await env.DB
+        .prepare('SELECT name FROM users WHERE id = ?')
+        .bind(session.userId)
+        .first<{ name: string }>()
+      const tenant = await getTenant(env.DB, session.tenantId)
+      if (!inviter || !tenant) return err('Tenant or inviter not found', 500)
+
+      const token = generateToken()
+      const id = newId()
+      const expiresAt = new Date(Date.now() + TOKEN_TTL.invitation * 1000).toISOString()
+
+      await env.DB
+        .prepare('INSERT INTO invitations (id, tenant_id, invited_by, email, name, role, token, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        .bind(id, session.tenantId, session.userId, email.toLowerCase(), name ?? null, role, token, expiresAt)
+        .run()
+
+      await sendInvitationEmail(
+        env.EMAIL, email, name ?? null, inviter.name, tenant.name, role, token, env.APP_BASE_URL,
+      )
+
+      return json({ success: true, message: 'Invitation sent' }, 201)
+    }
+
+    // DELETE /api/hr/invitations/:id
+    const inviteDeleteMatch = path.match(/^\/api\/hr\/invitations\/([^/]+)$/)
+    if (inviteDeleteMatch && method === 'DELETE') {
+      if (!hrScope.canInvite) {
+        throw forbiddenError('HR invitation permission is required')
+      }
+      await env.DB
+        .prepare('DELETE FROM invitations WHERE id = ? AND tenant_id = ?')
+        .bind(inviteDeleteMatch[1], session.tenantId)
+        .run()
+      return ok({ message: 'Invitation revoked' })
+    }
+
+    // All remaining HR endpoints (compensation, tax/1099, account admin, impersonation, assistant assignments)
+    // are strictly restricted to full brokerage HR (admin / broker with hr:read).
+    if (hrScope.kind !== 'full') {
+      throw forbiddenError('Broker or admin HR access is required for this endpoint')
     }
 
     // GET /api/hr/commission-plans — latest active plan per agent
@@ -2768,55 +2918,6 @@ async function handleApi(request: Request, env: Env, path: string, url: URL, ctx
         totals: { earnedCents: earnedTotalCents, paidCents: paidTotalCents, taxableCents: taxableTotalCents },
         thresholdCents, filingThresholdMet: taxableTotalCents >= thresholdCents, issues,
       })
-    }
-
-    // GET /api/hr/users — list all users in tenant (with FTS5 & org/compliance joins when 086 is applied)
-    if (path === '/api/hr/users' && method === 'GET') {
-      const extended = await hasHrExtendedTables(env.DB)
-      if (extended) {
-        const directory = hrEnhancedDirectoryQuery(url, session.tenantId, { useFts: true })
-        const rowBindings = directory.usesCursor
-          ? [...directory.params, directory.limit]
-          : [...directory.params, directory.limit, directory.offset]
-        const [rows, count] = await Promise.all([
-          env.DB.prepare(directory.rows).bind(...rowBindings).all<UserRow>(),
-          env.DB.prepare(directory.count).bind(...directory.countParams).all<{ cnt: number }>(),
-        ])
-        const users = rows.results.map(safeUser)
-        const last = rows.results[rows.results.length - 1]
-        const nextCursor =
-          rows.results.length === directory.limit && last
-            ? `${directory.sortMode === 'name' ? last.name : last.created_at}|${last.id}`
-            : null
-        return ok({
-          users,
-          total: count.results[0]?.cnt ?? 0,
-          page: directory.page,
-          limit: directory.limit,
-          nextCursor,
-        })
-      }
-      const directory = hrDirectoryQuery(url, session.tenantId)
-      const [rows, count] = await Promise.all([
-        env.DB.prepare(directory.rows).bind(...directory.params, directory.limit, directory.offset).all<UserRow>(),
-        env.DB.prepare(directory.count).bind(...directory.params).all<{ cnt: number }>(),
-      ])
-      return ok({ users: rows.results.map(safeUser), total: count.results[0]?.cnt ?? 0, page: directory.page, limit: directory.limit })
-    }
-
-    // GET /api/hr/users/:id
-    const userIdMatch = path.match(/^\/api\/hr\/users\/([^/]+)$/)
-    if (userIdMatch && method === 'GET') {
-      const targetId = userIdMatch[1]
-      const user = await env.DB
-        .prepare('SELECT * FROM users WHERE id = ? AND tenant_id = ?')
-        .bind(targetId, session.tenantId)
-        .first<UserRow>()
-      if (!user) return err('User not found', 404)
-
-      if (url.searchParams.get('compact') === '1') return ok({ user: safeUser(user) })
-      const permissions = await serializePermissions(user.id, user.role, env.DB)
-      return ok({ user: safeUser(user), permissions })
     }
 
     // PUT /api/hr/users/:id — update user profile/role
@@ -3203,74 +3304,6 @@ async function handleApi(request: Request, env: Env, path: string, url: URL, ctx
       await sendManualUserWelcomeEmail(env.EMAIL, targetUser.email, targetUser.name, tempPassword, tenantName, env.APP_BASE_URL, verificationToken)
 
       return ok({ success: true, tempPassword })
-    }
-
-    // GET /api/hr/invitations
-    if (path === '/api/hr/invitations' && method === 'GET') {
-      const rows = await env.DB
-        .prepare(`SELECT i.*, u.name as invited_by_name FROM invitations i
-                  LEFT JOIN users u ON u.id = i.invited_by
-                  WHERE i.tenant_id = ? AND i.accepted_at IS NULL AND i.expires_at > datetime('now')
-                  ORDER BY i.created_at DESC`)
-        .bind(session.tenantId)
-        .all()
-      return ok({ invitations: rows.results })
-    }
-
-    // POST /api/hr/invitations — send invitation
-    if (path === '/api/hr/invitations' && method === 'POST') {
-      const { email, name, role } = await request.json<{ email: string; name?: string; role: string }>()
-      if (!email || !role) return err('Email and role are required')
-
-      // Check not already a member
-      const existing = await env.DB
-        .prepare('SELECT id FROM users WHERE email = ? AND tenant_id = ?')
-        .bind(email.toLowerCase(), session.tenantId)
-        .first()
-      if (existing) return err('This email is already a member of your workspace', 409)
-
-      // Broker cannot invite above salesperson
-      if (session.role === 'broker' && roleAtLeast(role, 'broker')) {
-        return forbiddenError('Brokers cannot invite admin or broker-level users')
-      }
-
-      const inviter = await env.DB
-        .prepare('SELECT name FROM users WHERE id = ?')
-        .bind(session.userId)
-        .first<{ name: string }>()
-      const tenant = await getTenant(env.DB, session.tenantId)
-      if (!inviter || !tenant) return err('Tenant or inviter not found', 500)
-
-      const token = generateToken()
-      const id = newId()
-      const expiresAt = new Date(Date.now() + TOKEN_TTL.invitation * 1000).toISOString()
-
-      await env.DB
-        .prepare('INSERT INTO invitations (id, tenant_id, invited_by, email, name, role, token, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-        .bind(id, session.tenantId, session.userId, email.toLowerCase(), name ?? null, role, token, expiresAt)
-        .run()
-
-      await sendInvitationEmail(
-        env.EMAIL, email, name ?? null, inviter.name, tenant.name, role, token, env.APP_BASE_URL,
-      )
-
-      return json({ success: true, message: 'Invitation sent' }, 201)
-    }
-
-    // DELETE /api/hr/invitations/:id
-    const inviteDeleteMatch = path.match(/^\/api\/hr\/invitations\/([^/]+)$/)
-    if (inviteDeleteMatch && method === 'DELETE') {
-      await env.DB
-        .prepare('DELETE FROM invitations WHERE id = ? AND tenant_id = ?')
-        .bind(inviteDeleteMatch[1], session.tenantId)
-        .run()
-      return ok({ message: 'Invitation revoked' })
-    }
-
-    // POST /api/hr/impersonate/stop
-    if (path === '/api/hr/impersonate/stop' && method === 'POST') {
-      const { cookieHeader } = await stopImpersonation(session, env.DB, env.JWT_SECRET)
-      return json({ success: true, message: 'Impersonation ended' }, 200, { 'Set-Cookie': cookieHeader })
     }
 
     // POST /api/hr/impersonate/:userId
@@ -3680,8 +3713,11 @@ async function handleApi(request: Request, env: Env, path: string, url: URL, ctx
 
     // POST /api/tenant/sync-ny-license
     if (path === '/api/tenant/sync-ny-license' && method === 'POST') {
-      if (!['admin', 'broker'].includes(session.role)) {
-        return forbiddenError('Only admins or brokers can sync company license roster')
+      const canSync =
+        ['admin', 'broker'].includes(session.role) ||
+        (await can(session.userId, session.role, 'hr.compliance', 'write', env.DB))
+      if (!canSync) {
+        return forbiddenError('Only admins, brokers, or HR compliance officers can sync company license roster')
       }
 
       const tenant = await env.DB

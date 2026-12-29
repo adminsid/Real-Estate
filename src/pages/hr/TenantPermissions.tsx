@@ -13,6 +13,8 @@ const modules = [
   'storage',
   'reports',
   'hr',
+  'hr.recruiting',
+  'hr.compliance',
   'executive',
   'settings.tenant',
   'settings.user',

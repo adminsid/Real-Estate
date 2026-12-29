@@ -23,6 +23,7 @@ import {
   type HRCoachingNote,
   type HRMemberProfile,
   type HROffice,
+  type HRScope,
   type HRTeam,
   type HRTrainingRecord,
 } from '@/domain/hr-org'
@@ -35,6 +36,7 @@ import { useHRResource } from './hr-resource'
 
 export function HRMemberDrawer({
   person,
+  scope,
   onClose,
   initialWorkflow = 'onboarding',
   initialTab = 'overview',
@@ -42,6 +44,7 @@ export function HRMemberDrawer({
   onProfileChanged,
 }: {
   person: HRUser
+  scope?: HRScope
   onClose: () => void
   initialTab?: 'overview' | 'workflow' | 'coaching'
   initialWorkflow?: HRWorkflowKind
@@ -187,20 +190,29 @@ export function HRMemberDrawer({
     setBusy(true)
     setError('')
     try {
+      const payload = canEditOrgPlacement
+        ? {
+            revision: hrProfile?.revision,
+            officeId: compForm.officeId || null,
+            primaryTeamId: compForm.primaryTeamId || null,
+            workerClassification: compForm.workerClassification,
+            careerTier: compForm.careerTier || null,
+            roleKbSlug: compForm.roleKbSlug || null,
+            sopRevisionAck: compForm.sopRevisionAck || null,
+            w9Status: compForm.w9Status,
+            icaStatus: compForm.icaStatus,
+            mediaReleaseStatus: compForm.mediaReleaseStatus,
+          }
+        : {
+            revision: hrProfile?.revision,
+            sopRevisionAck: compForm.sopRevisionAck || null,
+            w9Status: compForm.w9Status,
+            icaStatus: compForm.icaStatus,
+            mediaReleaseStatus: compForm.mediaReleaseStatus,
+          }
       await apiFetch(`/api/hr/users/${person.id}/profile`, {
         method: 'PUT',
-        body: JSON.stringify({
-          revision: hrProfile?.revision,
-          officeId: compForm.officeId || null,
-          primaryTeamId: compForm.primaryTeamId || null,
-          workerClassification: compForm.workerClassification,
-          careerTier: compForm.careerTier || null,
-          roleKbSlug: compForm.roleKbSlug || null,
-          sopRevisionAck: compForm.sopRevisionAck || null,
-          w9Status: compForm.w9Status,
-          icaStatus: compForm.icaStatus,
-          mediaReleaseStatus: compForm.mediaReleaseStatus,
-        }),
+        body: JSON.stringify(payload),
       })
       setEditCompliance(false)
       profileRes.refresh()
@@ -324,7 +336,23 @@ export function HRMemberDrawer({
     }
   }
 
-  const editable = can('hr', 'write')
+  const fallbackWrite = can('hr', 'write')
+  const canEditAccount = scope ? scope.kind === 'full' && scope.canWriteProfile : fallbackWrite
+  const canEditOrgPlacement = scope ? scope.canWriteProfile : fallbackWrite
+  const canEditCompliance = scope ? scope.canWriteProfile || scope.canWriteCompliance : fallbackWrite
+  const canEditWorkflows = scope ? scope.canWriteWorkflows : fallbackWrite
+  const canEditTraining = scope
+    ? scope.canWriteProfile || scope.canWriteCompliance || scope.canWriteCoaching
+    : fallbackWrite
+  const canEditCoaching = scope ? scope.canWriteProfile || scope.canWriteCoaching : fallbackWrite
+  const canViewCompensation = scope ? scope.canReadCompensation : true
+
+  const drawerTabs: Array<['overview' | 'workflow' | 'coaching' | 'compensation', string]> = [
+    ['overview', 'Overview'],
+    ['workflow', 'Workflow'],
+    ['coaching', 'Coaching & Training'],
+  ]
+  if (canViewCompensation) drawerTabs.push(['compensation', 'Compensation'])
 
   return (
     <HRDialog title={current.name} onClose={close} busy={busy} drawer>
@@ -332,12 +360,7 @@ export function HRMemberDrawer({
         {current.email.startsWith('unclaimed_') ? 'Unclaimed profile' : current.email}
       </p>
       <HRTabs
-        options={[
-          ['overview', 'Overview'],
-          ['workflow', 'Workflow'],
-          ['coaching', 'Coaching & Training'],
-          ['compensation', 'Compensation'],
-        ]}
+        options={drawerTabs}
         value={tab}
         onChange={(value) => {
           if (!dirty) {
@@ -451,13 +474,13 @@ export function HRMemberDrawer({
               <div className="hr-section-card">
                 <div className="hr-toolbar">
                   <h3>Organization &amp; Compliance</h3>
-                  {editable && !editCompliance && (
+                  {canEditCompliance && !editCompliance && (
                     <button
                       type="button"
                       className="hr-text-button"
                       onClick={openComplianceEdit}
                     >
-                      Edit placement &amp; compliance
+                      {canEditOrgPlacement ? 'Edit placement & compliance' : 'Edit compliance'}
                     </button>
                   )}
                 </div>
@@ -465,79 +488,83 @@ export function HRMemberDrawer({
                 {editCompliance ? (
                   <form className="hr-form" onSubmit={saveCompliance}>
                     <div className="hr-profile-fields">
-                      <label>
-                        Office / Branch
-                        <select
-                          value={compForm.officeId}
-                          onChange={(e) => setCompForm({ ...compForm, officeId: e.target.value })}
-                        >
-                          <option value="">Unassigned</option>
-                          {offices.map((o) => (
-                            <option key={o.id} value={o.id}>
-                              {o.name}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                      <label>
-                        Primary Team
-                        <select
-                          value={compForm.primaryTeamId}
-                          onChange={(e) =>
-                            setCompForm({ ...compForm, primaryTeamId: e.target.value })
-                          }
-                        >
-                          <option value="">Solo / No team</option>
-                          {teams.map((t) => (
-                            <option key={t.id} value={t.id}>
-                              {t.name}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                      <label>
-                        Classification
-                        <select
-                          value={compForm.workerClassification}
-                          onChange={(e) =>
-                            setCompForm({ ...compForm, workerClassification: e.target.value })
-                          }
-                        >
-                          {WORKER_CLASSIFICATIONS.map((c) => (
-                            <option key={c.id} value={c.id}>
-                              {c.label}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                      <label>
-                        Career Tier
-                        <select
-                          value={compForm.careerTier}
-                          onChange={(e) => setCompForm({ ...compForm, careerTier: e.target.value })}
-                        >
-                          <option value="">Unassigned</option>
-                          {CAREER_TIERS.map((tier) => (
-                            <option key={tier.id} value={tier.id}>
-                              {tier.label}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                      <label>
-                        Role Scorecard (KB)
-                        <select
-                          value={compForm.roleKbSlug}
-                          onChange={(e) => setCompForm({ ...compForm, roleKbSlug: e.target.value })}
-                        >
-                          <option value="">None linked</option>
-                          {ROLE_KB_SLUGS.map((r) => (
-                            <option key={r.slug} value={r.slug}>
-                              {r.label}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
+                      {canEditOrgPlacement && (
+                        <>
+                          <label>
+                            Office / Branch
+                            <select
+                              value={compForm.officeId}
+                              onChange={(e) => setCompForm({ ...compForm, officeId: e.target.value })}
+                            >
+                              <option value="">Unassigned</option>
+                              {offices.map((o) => (
+                                <option key={o.id} value={o.id}>
+                                  {o.name}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                          <label>
+                            Primary Team
+                            <select
+                              value={compForm.primaryTeamId}
+                              onChange={(e) =>
+                                setCompForm({ ...compForm, primaryTeamId: e.target.value })
+                              }
+                            >
+                              <option value="">Solo / No team</option>
+                              {teams.map((t) => (
+                                <option key={t.id} value={t.id}>
+                                  {t.name}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                          <label>
+                            Classification
+                            <select
+                              value={compForm.workerClassification}
+                              onChange={(e) =>
+                                setCompForm({ ...compForm, workerClassification: e.target.value })
+                              }
+                            >
+                              {WORKER_CLASSIFICATIONS.map((c) => (
+                                <option key={c.id} value={c.id}>
+                                  {c.label}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                          <label>
+                            Career Tier
+                            <select
+                              value={compForm.careerTier}
+                              onChange={(e) => setCompForm({ ...compForm, careerTier: e.target.value })}
+                            >
+                              <option value="">Unassigned</option>
+                              {CAREER_TIERS.map((tier) => (
+                                <option key={tier.id} value={tier.id}>
+                                  {tier.label}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                          <label>
+                            Role Scorecard (KB)
+                            <select
+                              value={compForm.roleKbSlug}
+                              onChange={(e) => setCompForm({ ...compForm, roleKbSlug: e.target.value })}
+                            >
+                              <option value="">None linked</option>
+                              {ROLE_KB_SLUGS.map((r) => (
+                                <option key={r.slug} value={r.slug}>
+                                  {r.label}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        </>
+                      )}
                       <label>
                         SOP Revision Acknowledged
                         <select
@@ -687,7 +714,7 @@ export function HRMemberDrawer({
               </div>
 
               <div className="hr-toolbar">
-                {editable && (
+                {canEditAccount && (
                   <button
                     className="hr-primary-button"
                     onClick={() => {
@@ -750,7 +777,7 @@ export function HRMemberDrawer({
                 kind={kind}
                 ready={!!resource.data && !resource.error}
                 busy={busy || resource.refreshing}
-                editable={editable}
+                editable={canEditWorkflows}
                 onAction={action}
                 names={
                   new Map([
@@ -768,7 +795,7 @@ export function HRMemberDrawer({
                   recording date. Existing shared progress is preserved.
                 </p>
                 <button
-                  disabled={busy || !editable}
+                  disabled={busy || !canEditWorkflows}
                   className="hr-text-button"
                   onClick={() =>
                     action({ action: 'import', completedSteps: imports[0].completedSteps })
@@ -806,7 +833,7 @@ export function HRMemberDrawer({
                         {rec.hours}h · {formatDate(rec.completed_at)}
                       </p>
                     </div>
-                    {editable && (
+                    {canEditTraining && (
                       <button
                         type="button"
                         className="hr-icon-button"
@@ -823,7 +850,7 @@ export function HRMemberDrawer({
                   <div className="hr-empty">No training or CE courses logged yet.</div>
                 )}
               </div>
-              {editable && (
+              {canEditTraining && (
                 <form className="hr-form" onSubmit={addTraining}>
                   <div className="hr-profile-fields">
                     <label>
@@ -909,7 +936,7 @@ export function HRMemberDrawer({
                   <div className="hr-empty">No coaching check-ins recorded yet.</div>
                 )}
               </div>
-              {editable && (
+              {canEditCoaching && (
                 <form className="hr-form" onSubmit={addCoaching}>
                   <div className="hr-profile-fields">
                     <label>

@@ -10,6 +10,7 @@ import {
   RECRUITING_STAGES,
   type DosProspectRow,
   type HRRecruitingProspect,
+  type HRScope,
 } from '@/domain/hr-org'
 import { HRDialog } from './HRDialog'
 import { HRProspectDrawer } from './HRProspectDrawer'
@@ -38,7 +39,13 @@ const NY_COUNTIES = [
   'Westchester',
 ]
 
-export function HRInvitations({ onSummaryChange }: { onSummaryChange?: () => void }) {
+export function HRInvitations({
+  scope,
+  onSummaryChange,
+}: {
+  scope?: HRScope
+  onSummaryChange?: () => void
+}) {
   const { formatDate } = useWorkspaceDateTime()
   const { user, can } = useAuth()
   const [params, setParams] = useSearchParams()
@@ -140,7 +147,8 @@ export function HRInvitations({ onSummaryChange }: { onSummaryChange?: () => voi
       : ['salesperson', 'assistant', 'vendor', 'partner']
   const invitations = invitationsRes.data?.invitations || []
   const currentInvitePage = Math.min(invitePage, Math.max(1, Math.ceil(invitations.length / 20)))
-  const writable = can('hr', 'write')
+  const writable = scope ? scope.canWriteRecruiting : can('hr', 'write')
+  const invitable = scope ? scope.canInvite : can('hr', 'write')
 
   async function sendInvite(event: React.FormEvent) {
     event.preventDefault()
@@ -274,7 +282,7 @@ export function HRInvitations({ onSummaryChange }: { onSummaryChange?: () => voi
               Add prospect
             </button>
           )}
-          {writable && (
+          {invitable && (
             <button
               type="button"
               className={view === 'invitations' ? 'hr-primary-button' : 'hr-text-button'}
@@ -666,7 +674,7 @@ export function HRInvitations({ onSummaryChange }: { onSummaryChange?: () => voi
                     <span className="hr-secondary">
                       Expires {formatDate(invitation.expires_at)}
                     </span>
-                    {writable && (
+                    {invitable && (
                       <button
                         className="hr-text-button"
                         disabled={busy}
@@ -870,6 +878,7 @@ export function HRInvitations({ onSummaryChange }: { onSummaryChange?: () => voi
         <HRProspectDrawer
           prospectId={selectedProspectId}
           canWrite={writable}
+          canInvite={invitable}
           onClose={() => setSelectedProspectId(null)}
           onChanged={() => {
             pipelineRes.refresh()

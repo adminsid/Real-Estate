@@ -214,3 +214,18 @@
 .hr-prospect-checks label { display:inline-flex; align-items:center; gap:.4rem; cursor:pointer; }
 .hr-timeline { display:flex; flex-direction:column; gap:.6rem; }
 .hr-timeline-item { padding:.75rem; border:1px solid var(--ws-border); border-radius:var(--ws-radius-sm); background:var(--ws-surface); font-size:.8125rem; }
+
+/* HR Phase 3: Scoped RBAC pill, bulk selection & action bar */
+.hr-heading-title-row { display:flex; flex-wrap:wrap; align-items:center; gap:.6rem; }
+.hr-bulk-bar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.65rem; padding:.65rem 1rem; background:#eff6ff; border-top:1px solid #bfdbfe; border-bottom:1px solid #bfdbfe; font-size:.8125rem; }
+.hr-bulk-actions { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; }
+.hr-bulk-actions select { min-height:2.1rem; padding:.3rem .55rem; font-size:.75rem; border:1px solid var(--ws-border-input); border-radius:var(--ws-radius-sm); background:var(--ws-surface); }
+.hr-bulk-actions .hr-text-button, .hr-bulk-actions .hr-primary-button { min-height:2.1rem; padding:.35rem .65rem; font-size:.75rem; }
+.hr-check-col { width:2.5rem !important; text-align:center; padding-inline:.5rem !important; }
+.hr-check-col input[type="checkbox"] { width:1rem; height:1rem; accent-color:var(--ws-primary); cursor:pointer; }
+.hr-people-table.hr-selectable th:first-child { width:2.5rem; }
+.hr-people-table.hr-selectable th:nth-child(2) { width:32%; }
+.hr-people-table.hr-selectable th:nth-child(3) { width:16%; }
+.hr-people-table.hr-selectable th:nth-child(4) { width:17%; }
+.hr-people-table.hr-selectable th:nth-child(5) { width:auto; }
+.hr-people-table.hr-selectable th:last-child { width:5.5rem; }

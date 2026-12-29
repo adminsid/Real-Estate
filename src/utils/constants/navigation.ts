@@ -428,8 +428,19 @@ export function isSubitemVisible(
     return ['admin', 'broker'].includes(user.role)
   }
 
-  // HR / Brokerage is broker and admin only
-  if (categoryId === 'hr' || childId === 'hr-roster') {
+  // Team & HR supports full brokerage HR plus delegated scopes (team leaders, branch managers, recruiters, compliance)
+  if (childId === 'hr-roster') {
+    return (
+      ['admin', 'broker'].includes(user.role) ||
+      can('hr', 'read') ||
+      can('hr.recruiting', 'read') ||
+      can('hr.compliance', 'read') ||
+      Boolean(user.hrDelegated)
+    )
+  }
+
+  // Other Brokerage/HR subitems remain broker and admin only
+  if (categoryId === 'hr') {
     return ['admin', 'broker'].includes(user.role) || can('hr', 'read')
   }
 
@@ -470,7 +481,13 @@ export function isCategoryVisible(
   }
 
   if (cat.id === 'hr') {
-    return ['admin', 'broker'].includes(user.role) || can('hr', 'read')
+    return (
+      ['admin', 'broker'].includes(user.role) ||
+      can('hr', 'read') ||
+      can('hr.recruiting', 'read') ||
+      can('hr.compliance', 'read') ||
+      Boolean(user.hrDelegated)
+    )
   }
 
   const catModule = cat.id

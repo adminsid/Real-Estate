@@ -33,12 +33,21 @@ RE Workspace's initial HR module (`worker/lib/hr-directory.ts`, `worker/lib/hr-w
    - Expand `HR_STEPS.onboarding` to 9 SOP Rev 2.0 steps while preserving all 5 original step IDs.
    - Upgrade `syncCompanyLicenseDataFromNY` to support multi-office NY DOS licenses, paginated Socrata fetching (no 1,000-row truncation cap), and automated `dos_status` updates.
 6. **Dedicated NY DOS Mirror (`DOS_DB`) + Recruiting Pipeline (Migration `087`):**
-   - Support a dedicated read-only D1 database (`DOS_DB` / `re-ny-dos-db`, schema in `worker/db/dos-mirror/001_ny_dos_licenses.sql` + sync script `scripts/sync-ny-dos-mirror.mjs`) storing the ~120k active NY DOS licenses with FTS5 and change tracking (`first_seen_at` for newly licensed agents, `prev_business_name`/`moved_brokerage_at` for recent brokerage switches).
+   - Support a dedicated read-only D1 database (`DOS_DB` / `re-ny-dos-db`, schema in `worker/db/dos-mirror/001_ny_dos_licenses.sql` + sync script `scripts/sync-ny-dos-mirror.mjs`) storing the ~100k+ active NY DOS licenses with FTS5 and change tracking (`first_seen_at` for newly licensed agents, `prev_business_name`/`moved_brokerage_at` for recent brokerage switches).
    - Transparently fall back to live filtered Socrata queries when `DOS_DB` is not yet bound or populated.
    - Persist tenant recruiting activity in `hr_recruiting_prospects` and `hr_recruiting_events`, respecting `do_not_contact` flags.
+   - Automate weekly statewide mirror refreshes via `.github/workflows/sync-ny-dos-mirror.yml` (`cron: '0 4 * * 0'` plus manual `workflow_dispatch`).
+7. **Phase 3 — Scoped Delegated HR RBAC & Bulk Operations (No Schema Migration Required):**
+   - Resolve a typed `HRScope` (`worker/lib/hr-scope.ts`, exposed at `GET /api/hr/scope` and surfaced via `hrDelegated` in `/api/auth/me`) layered on existing `hr_offices`, `hr_teams`, `hr_team_memberships`, and `user_permissions` (`hr.recruiting`, `hr.compliance`):
+     - `full` (`admin`/`broker` with `hr:read`): full brokerage access including Compensation, Org Admin, Account Admin, and Impersonation.
+     - `compliance` (`hr.compliance:read/write`): brokerage-wide roster, compliance updates, bulk SOP acknowledgements, onboarding, and NY DOS roster sync; blocked from Compensation, Org Admin, and Account Admin.
+     - `recruiter` (`hr.recruiting:read/write`): NY DOS mirror search, recruiting pipeline, workspace invitations (below `broker` role), and workflow visibility; blocked from Compensation, Org Admin, and Account Admin.
+     - `branch_manager` (`hr_offices.manager_user_id`): office-scoped roster, workflows, coaching, office-scoped recruiting pipeline, and bulk team assignment within managed office(s); blocked from other offices, Compensation, and Account Admin.
+     - `team_leader` (`hr_teams.team_leader_id` or active `team_leader`/`co_lead` membership): team-scoped roster, workflows, training, and opt-in coaching notes; blocked from other teams, Recruiting, Compensation, Org Admin, and Account Admin.
+   - Provide `POST /api/hr/users/bulk` (`assign_office`, `assign_team`, `ack_sop`, `start_onboarding`) enforcing per-action permissions and per-user scope validation across up to 200 members per call, plus RFC 4180 CSV export with spreadsheet formula-injection neutralization (`buildHrRosterCsv` / `formatHrCsvCell`).
 
 ## Consequences
 
 - HR scales cleanly from 25 to 1,000s of agents across multiple branches and teams with exception-first filtering (`Expiring ≤60d`, `DOS Drift`, `Missing SOP`, `Stuck Onboarding`, `Recruiting Follow-ups`).
 - Existing minimal-schema unit tests (`hr-directory`, `hr-workflows`, `roster-sync`) remain backwards-compatible because extended tables are queried safely and gracefully when present.
-- Phase 3 (scoped Team Leader / Branch Manager / Recruiter RBAC and bulk multi-select actions) can layer cleanly onto `hr_offices`, `hr_teams`, and `hr_team_memberships` without schema rewrites.
+- Delegated managers (Team Leaders, Branch Managers, Recruiters, Compliance Officers) operate inside strict least-privilege boundaries while keeping Compensation, 1099/tax records, impersonation, and account administration strictly locked to `admin`/`broker`.

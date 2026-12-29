@@ -284,3 +284,98 @@ export function dosStatusLabel(status?: string | null): string {
       return 'Untracked'
   }
 }
+
+export type HRScopeKind =
+  | 'full'
+  | 'compliance'
+  | 'recruiter'
+  | 'branch_manager'
+  | 'team_leader'
+  | 'none'
+
+export interface HRScope {
+  kind: HRScopeKind
+  label: string
+  canReadPeople: boolean
+  canWriteProfile: boolean
+  canWriteCompliance: boolean
+  canWriteCoaching: boolean
+  canManageOrg: boolean
+  canReadWorkflows: boolean
+  canWriteWorkflows: boolean
+  canReadRecruiting: boolean
+  canWriteRecruiting: boolean
+  canInvite: boolean
+  canReadCompensation: boolean
+  canBulkEdit: boolean
+  canSyncRoster: boolean
+  managedOfficeIds: string[]
+  managedTeamIds: string[]
+}
+
+export type HRBulkAction =
+  | { action: 'assign_office'; userIds: string[]; officeId: string | null }
+  | { action: 'assign_team'; userIds: string[]; teamId: string | null }
+  | { action: 'ack_sop'; userIds: string[]; sopRevision?: string }
+  | { action: 'start_onboarding'; userIds: string[] }
+
+/** RFC 4180 CSV cell escaping with spreadsheet formula-injection neutralization. */
+export function formatHrCsvCell(value: unknown): string {
+  const raw = value === null || value === undefined ? '' : String(value)
+  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw
+  return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe
+}
+
+export function buildHrRosterCsv(
+  rows: Array<{
+    name: string
+    email: string
+    role: string
+    office?: string | null
+    team?: string | null
+    careerTier?: string | null
+    dosStatus?: string | null
+    licenseNumber?: string | null
+    licenseExpiration?: string | null
+    sopRevision?: string | null
+    w9Status?: string | null
+    trainingHoursYtd?: number | null
+  }>
+): string {
+  const headers = [
+    'Name',
+    'Email',
+    'Role',
+    'Office',
+    'Team',
+    'Career Tier',
+    'NY DOS Status',
+    'License Number',
+    'License Expiration',
+    'SOP Revision',
+    'W-9 Status',
+    'Training Hours YTD',
+  ]
+  const lines = [
+    headers.map(formatHrCsvCell).join(','),
+    ...rows.map((r) =>
+      [
+        r.name,
+        r.email,
+        r.role,
+        r.office || '',
+        r.team || '',
+        careerTierLabel(r.careerTier),
+        dosStatusLabel(r.dosStatus),
+        r.licenseNumber || '',
+        r.licenseExpiration || '',
+        r.sopRevision || 'Missing',
+        r.w9Status || 'missing',
+        r.trainingHoursYtd ?? 0,
+      ]
+        .map(formatHrCsvCell)
+        .join(',')
+    ),
+  ]
+  return lines.join('\r\n')
+}
