@@ -39,12 +39,6 @@ const UserManagementPage = lazy(() => import('@/pages/hr/UserManagement').then(m
 const ListingDetailPage = lazy(() => import('@/pages/inventory/ListingDetail').then(module => ({default:module.ListingDetailPage})))
 import { InventoryReportingPage } from '@/pages/inventory/InventoryReporting'
 import { FormFillerPage } from '@/pages/tools/FormFiller'
-const FormsVaultPage = lazy(() => import('@/pages/forms/FormsVault').then(module => ({ default: module.FormsVaultPage })))
-const BfiFormPage = lazy(() => import('@/pages/forms/BfiForm').then(module => ({ default: module.BfiFormPage })))
-const BillOfSalePage = lazy(() => import('@/pages/forms/BillOfSaleForm').then(module => ({ default: module.BillOfSalePage })))
-const PrequalPage = lazy(() => import('@/pages/forms/PrequalForm').then(module => ({ default: module.PrequalPage })))
-const ProposalStudioPage = lazy(() => import('@/pages/forms/ProposalStudio').then(module => ({ default: module.ProposalStudioPage })))
-const PublicProposalPage = lazy(() => import('@/pages/forms/PublicProposalPage').then(module => ({ default: module.PublicProposalPage })))
 import { AppsHubPage } from '@/pages/apps/AppsHub'
 import { CategoryHubPage } from '@/pages/apps/CategoryHub'
 import { TransactionDeskPage } from '@/pages/transactions/TransactionDesk'
@@ -206,16 +200,6 @@ export function AppRoutes() {
       <Route path="/executive" element={<ProtectedRoute><Suspense fallback={<Layout title="Executive Scorecard"><p className="p-6" role="status">Loading executive scorecard…</p></Layout>}><ExecutiveScorecardPage /></Suspense></ProtectedRoute>} />
       <Route path="/user-management" element={<ProtectedRoute><Suspense fallback={<Layout title="Tenant Management"><p className="p-6" role="status">Loading administration…</p></Layout>}><UserManagementPage /></Suspense></ProtectedRoute>} />
       <Route path="/tools/form-filler" element={<ProtectedRoute><FormFillerPage /></ProtectedRoute>} />
-      <Route path="/forms" element={<ProtectedRoute><Suspense fallback={<Layout title="Forms & Proposals"><p className="p-6" role="status">Loading forms vault…</p></Layout>}><FormsVaultPage /></Suspense></ProtectedRoute>} />
-      <Route path="/forms/bfi" element={<ProtectedRoute><Suspense fallback={<Layout title="NY BFI Form"><p className="p-6" role="status">Loading BFI…</p></Layout>}><BfiFormPage /></Suspense></ProtectedRoute>} />
-      <Route path="/forms/bfi/:id" element={<ProtectedRoute><Suspense fallback={<Layout title="NY BFI Form"><p className="p-6" role="status">Loading BFI…</p></Layout>}><BfiFormPage /></Suspense></ProtectedRoute>} />
-      <Route path="/forms/bill-of-sale" element={<ProtectedRoute><Suspense fallback={<Layout title="Bill of Sale"><p className="p-6" role="status">Loading Bill of Sale…</p></Layout>}><BillOfSalePage /></Suspense></ProtectedRoute>} />
-      <Route path="/forms/bill-of-sale/:id" element={<ProtectedRoute><Suspense fallback={<Layout title="Bill of Sale"><p className="p-6" role="status">Loading Bill of Sale…</p></Layout>}><BillOfSalePage /></Suspense></ProtectedRoute>} />
-      <Route path="/forms/prequal" element={<ProtectedRoute><Suspense fallback={<Layout title="Buyer Pre-Qualification"><p className="p-6" role="status">Loading Pre-Qualification…</p></Layout>}><PrequalPage /></Suspense></ProtectedRoute>} />
-      <Route path="/forms/prequal/:id" element={<ProtectedRoute><Suspense fallback={<Layout title="Buyer Pre-Qualification"><p className="p-6" role="status">Loading Pre-Qualification…</p></Layout>}><PrequalPage /></Suspense></ProtectedRoute>} />
-      <Route path="/forms/proposals/new" element={<ProtectedRoute><Suspense fallback={<Layout title="Proposal Studio"><p className="p-6" role="status">Loading Proposal Studio…</p></Layout>}><ProposalStudioPage /></Suspense></ProtectedRoute>} />
-      <Route path="/forms/proposals/:id" element={<ProtectedRoute><Suspense fallback={<Layout title="Proposal Studio"><p className="p-6" role="status">Loading Proposal Studio…</p></Layout>}><ProposalStudioPage /></Suspense></ProtectedRoute>} />
-      <Route path="/proposal/:slug" element={<Suspense fallback={<div className="min-h-screen bg-[#061121] flex items-center justify-center"><div className="h-10 w-10 border-4 border-[#C5A059]/30 border-t-[#C5A059] rounded-full animate-spin" /></div>}><PublicProposalPage /></Suspense>} />
       <Route path="/apps" element={<ProtectedRoute><AppsHubPage /></ProtectedRoute>} />
       <Route path="/apps/:appId" element={<ProtectedRoute><AppIframeShell /></ProtectedRoute>} />
 
