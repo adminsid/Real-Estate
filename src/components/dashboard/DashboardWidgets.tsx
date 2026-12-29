@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import * as Icons from 'lucide-react'
 import clsx from 'clsx'
@@ -11,6 +12,17 @@ import { formatListingStatus } from '@/domain/listingDisplay'
 import { KANBAN_STAGES } from '@/constants/pipeline'
 import { formatCompactVolume } from '@/domain/deal-board-preferences'
 import { getDaysUntilDate } from '@/utils/date'
+import {
+  dateOnly,
+  formatRelativeAge,
+  HEALTH_LABELS,
+  STATUS_LABELS,
+  TASK_STATUSES,
+  type MyWorkItem,
+  type PulseResponse,
+  type TaskStatus,
+} from '@/domain/operations'
+import { getWorkflowsForRole } from '@/domain/real-estate-workflows'
 import type { DashboardKpiId } from '@/domain/dashboard-preferences'
 import type { AppModule, QuickLink } from '@/types'
 
@@ -419,13 +431,13 @@ export function OperationsProjectsWidget({
       <div className="dashboard-section-header">
         <div>
           <h3>
-            Operations &amp; approvals
+            Projects &amp; approvals
             {pendingApprovals > 0 && <span className="dashboard-count">{pendingApprovals}</span>}
           </h3>
-          <p>Active projects and items awaiting review.</p>
+          <p>Active projects and items waiting for review.</p>
         </div>
         <Link to="/operations" className="dashboard-text-button">
-          Operations <Icons.ArrowUpRight size={14} />
+          Projects <Icons.ArrowUpRight size={14} />
         </Link>
       </div>
 
@@ -434,14 +446,14 @@ export function OperationsProjectsWidget({
       ) : projects.length === 0 ? (
         <div className="dashboard-empty">
           <strong>No active projects</strong>
-          Track listing launches, marketing deliverables, and brokerage approvals in Operations.
+          Track listing launches, team tasks, and approvals in Projects.
         </div>
       ) : (
         <div className="divide-y divide-ws-border-subtle">
           {projects.slice(0, 5).map((project) => (
             <Link
               key={project.id}
-              to={`/operations?project=${encodeURIComponent(project.id)}`}
+              to={`/operations/projects/${encodeURIComponent(project.id)}`}
               className="flex items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0 group"
             >
               <div className="min-w-0 flex-1">
@@ -633,6 +645,334 @@ export function WorkflowGuideWidget({ activePipelineVolume }: { activePipelineVo
   return (
     <section className="dashboard-panel !mb-0">
       <WorkflowHabitEngine activePipelineVolume={activePipelineVolume} />
+    </section>
+  )
+}
+
+export function MyProjectTasksWidget({
+  items,
+  loading,
+  busyTaskId,
+  onStatusChange,
+}: {
+  items: MyWorkItem[]
+  loading: boolean
+  busyTaskId?: string
+  onStatusChange: (item: MyWorkItem, status: TaskStatus) => void
+}) {
+  const { formatDate } = useWorkspaceDateTime()
+  const urgentCount = items.filter((i) => i.bucket === 'returned' || i.bucket === 'overdue').length
+
+  return (
+    <section className="dashboard-panel !mb-0 h-full flex flex-col">
+      <div className="dashboard-section-header">
+        <div>
+          <h3>
+            My Tasks
+            {urgentCount > 0 && <span className="dashboard-count">{urgentCount}</span>}
+          </h3>
+          <p>Open project tasks assigned to you, ordered by urgency.</p>
+        </div>
+        <Link to="/operations?view=mine" className="dashboard-text-button">
+          All tasks <Icons.ArrowUpRight size={14} />
+        </Link>
+      </div>
+
+      {loading ? (
+        <p className="dashboard-empty" role="status">Loading your tasks…</p>
+      ) : items.length === 0 ? (
+        <div className="dashboard-empty">
+          <strong>No open tasks assigned to you</strong>
+          Tasks assigned to you inside Projects will show up here with 1-click updates.
+        </div>
+      ) : (
+        <div className="divide-y divide-ws-border-subtle">
+          {items.slice(0, 6).map((item) => (
+            <div
+              key={`${item.projectId}:${item.task.id}`}
+              className="flex items-center justify-between gap-2.5 py-2.5 first:pt-0 last:pb-0"
+            >
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5">
+                  {item.bucket === 'returned' && (
+                    <span className="rounded-full bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
+                      Returned
+                    </span>
+                  )}
+                  {item.bucket === 'overdue' && (
+                    <span className="rounded-full bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
+                      Overdue
+                    </span>
+                  )}
+                  {item.bucket === 'today' && (
+                    <span className="rounded-full bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-700">
+                      Today
+                    </span>
+                  )}
+                  <Link
+                    to={`/operations/projects/${encodeURIComponent(item.projectId)}?task=${encodeURIComponent(item.task.id)}`}
+                    className="truncate text-sm font-semibold text-ws-ink-strong hover:text-ws-link"
+                  >
+                    {item.task.title}
+                  </Link>
+                </div>
+                <p className="mt-0.5 truncate text-xs text-ws-ink-muted">
+                  {item.propertyAddress || item.projectName}
+                  {item.task.dueDate ? ` · Due ${formatDate(dateOnly(item.task.dueDate))}` : ''}
+                </p>
+              </div>
+              <select
+                aria-label={`Status for ${item.task.title}`}
+                value={item.task.status}
+                disabled={busyTaskId === item.task.id}
+                onChange={(e) => onStatusChange(item, e.target.value as TaskStatus)}
+                className="rounded-ws-sm border border-ws-border bg-ws-surface px-2 py-1 text-[11px] font-semibold text-ws-ink-secondary focus:border-ws-primary focus:outline-none cursor-pointer"
+              >
+                {TASK_STATUSES.filter(
+                  (s) => s !== 'approved' || item.task.status === 'approved',
+                ).map((s) => (
+                  <option key={s} value={s}>
+                    {STATUS_LABELS[s]}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  )
+}
+
+export function TeamPulseWidget({
+  pulse,
+  loading,
+}: {
+  pulse: PulseResponse | null
+  loading: boolean
+}) {
+  const updates = pulse?.updates || []
+  const staleCount = pulse?.staleProjects.length || 0
+
+  return (
+    <section className="dashboard-panel !mb-0 h-full flex flex-col">
+      <div className="dashboard-section-header">
+        <div>
+          <h3>
+            Latest project updates
+            {staleCount > 0 && (
+              <span className="dashboard-count" title="Active projects without a recent update">
+                {staleCount} need update
+              </span>
+            )}
+          </h3>
+          <p>Recent status check-ins across active listing projects.</p>
+        </div>
+        <Link to="/operations" className="dashboard-text-button">
+          Projects <Icons.ArrowUpRight size={14} />
+        </Link>
+      </div>
+
+      {loading && !pulse ? (
+        <p className="dashboard-empty" role="status">Loading updates…</p>
+      ) : updates.length === 0 ? (
+        <div className="dashboard-empty">
+          <strong>No updates posted yet</strong>
+          Click <b>Update</b> on any project to share a quick 10-second status check-in.
+        </div>
+      ) : (
+        <div className="divide-y divide-ws-border-subtle">
+          {updates.slice(0, 4).map((u) => (
+            <Link
+              key={u.id}
+              to={`/operations/projects/${encodeURIComponent(u.projectId)}`}
+              className="block py-2.5 first:pt-0 last:pb-0 group"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="truncate text-sm font-semibold text-ws-ink-strong group-hover:text-ws-link">
+                  {u.propertyAddress || u.projectName}
+                </span>
+                <span
+                  className={clsx(
+                    'flex-shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-bold',
+                    u.health === 'behind'
+                      ? 'bg-rose-50 text-rose-700'
+                      : u.health === 'needs_attention'
+                        ? 'bg-amber-50 text-amber-700'
+                        : 'bg-emerald-50 text-emerald-700',
+                  )}
+                >
+                  {HEALTH_LABELS[u.health]}
+                </span>
+              </div>
+              <p className="mt-1 line-clamp-2 text-xs text-ws-ink-secondary">{u.summary}</p>
+              <p className="mt-1 text-[11px] text-ws-ink-muted">
+                {u.authorName} · {formatRelativeAge(u.createdAt)} · {u.metrics.doneTasks}/{u.metrics.totalTasks} tasks done
+              </p>
+            </Link>
+          ))}
+        </div>
+      )}
+    </section>
+  )
+}
+
+export function GuidedWorkflowsWidget({
+  userRole,
+  onSelectWorkflow,
+}: {
+  userRole?: string
+  onSelectWorkflow: (workflowId?: string) => void
+}) {
+  const workflows = getWorkflowsForRole(userRole)
+
+  return (
+    <section className="dashboard-panel !mb-0 h-full flex flex-col">
+      <div className="dashboard-section-header">
+        <div>
+          <h3>Real estate workflows</h3>
+          <p>Step-by-step launchers for common brokerage procedures.</p>
+        </div>
+        <button
+          type="button"
+          onClick={() => onSelectWorkflow()}
+          className="dashboard-text-button cursor-pointer"
+        >
+          View all <Icons.ArrowUpRight size={14} />
+        </button>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+        {workflows.slice(0, 6).map((wf) => (
+          <button
+            key={wf.id}
+            type="button"
+            onClick={() => onSelectWorkflow(wf.id)}
+            className="group flex flex-col justify-between gap-2 rounded-ws-md border border-ws-border bg-ws-subtle/60 p-3 text-left hover:border-ws-primary/50 hover:bg-ws-surface transition-all cursor-pointer"
+          >
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <span
+                  className="inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold text-white"
+                  style={{ backgroundColor: wf.accentColor }}
+                >
+                  {wf.badge}
+                </span>
+                <span className="text-[11px] text-ws-ink-muted">{wf.steps.length} steps</span>
+              </div>
+              <p className="mt-1.5 text-xs font-bold text-ws-ink-strong group-hover:text-ws-link">
+                {wf.title}
+              </p>
+              <p className="mt-0.5 line-clamp-2 text-[11px] text-ws-ink-muted">{wf.subtitle}</p>
+            </div>
+            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-ws-link">
+              Start workflow <Icons.ArrowRight size={12} />
+            </span>
+          </button>
+        ))}
+      </div>
+    </section>
+  )
+}
+
+export function DailyPortalsWidget({
+  bookmarks,
+  quickLinks,
+  loading,
+}: {
+  bookmarks: Array<{ id: string; title: string; url: string; domain?: string; collection?: string }>
+  quickLinks: QuickLink[]
+  loading: boolean
+}) {
+  const [search, setSearch] = useState('')
+
+  const combined = [
+    ...bookmarks.map((b) => ({
+      id: `bm:${b.id}`,
+      title: b.title,
+      url: b.url,
+      subtitle: b.domain || b.collection || 'Bookmark',
+    })),
+    ...quickLinks
+      .filter(
+        (ql) =>
+          !bookmarks.some(
+            (b) => b.url.replace(/\/$/, '').toLowerCase() === ql.url.replace(/\/$/, '').toLowerCase(),
+          ),
+      )
+      .map((ql) => ({
+        id: `ql:${ql.id}`,
+        title: ql.label,
+        url: ql.url,
+        subtitle: 'Quick link',
+      })),
+  ]
+
+  const filtered = combined.filter((item) => {
+    const q = search.trim().toLowerCase()
+    if (!q) return true
+    return item.title.toLowerCase().includes(q) || item.subtitle.toLowerCase().includes(q)
+  })
+
+  return (
+    <section className="dashboard-panel !mb-0 h-full flex flex-col">
+      <div className="dashboard-section-header">
+        <div>
+          <h3>Bookmarks &amp; daily portals</h3>
+          <p>Fast launch for MLS, NY gov sites, and personal saved links.</p>
+        </div>
+        <Link to="/resources/bookmarks" className="dashboard-text-button">
+          Library <Icons.ArrowUpRight size={14} />
+        </Link>
+      </div>
+
+      {combined.length > 4 && (
+        <div className="relative mb-3">
+          <Icons.Search
+            size={13}
+            className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ws-ink-muted"
+          />
+          <input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Filter portals…"
+            className="w-full rounded-ws-sm border border-ws-border bg-ws-subtle py-1.5 pl-8 pr-3 text-xs text-ws-ink-strong focus:border-ws-primary focus:bg-ws-surface focus:outline-none"
+          />
+        </div>
+      )}
+
+      {loading && combined.length === 0 ? (
+        <p className="dashboard-empty" role="status">Loading portals…</p>
+      ) : filtered.length === 0 ? (
+        <div className="dashboard-empty">
+          <strong>No portals found</strong>
+          Star links in{' '}
+          <Link to="/resources/bookmarks" className="font-semibold text-ws-link hover:underline">
+            Bookmarks &amp; Portals
+          </Link>{' '}
+          to keep them one click away.
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          {filtered.slice(0, 8).map((item) => (
+            <a
+              key={item.id}
+              href={item.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="group flex items-center justify-between gap-2 rounded-ws-sm border border-ws-border bg-ws-subtle/60 px-3 py-2 hover:border-ws-primary/40 hover:bg-ws-surface transition-colors min-w-0"
+            >
+              <div className="min-w-0">
+                <p className="truncate text-xs font-semibold text-ws-ink-strong group-hover:text-ws-link">
+                  {item.title}
+                </p>
+                <p className="truncate text-[10.5px] text-ws-ink-muted">{item.subtitle}</p>
+              </div>
+              <Icons.ExternalLink size={12} className="flex-shrink-0 text-ws-ink-muted group-hover:text-ws-link" />
+            </a>
+          ))}
+        </div>
+      )}
     </section>
   )
 }

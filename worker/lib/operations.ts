@@ -3,6 +3,11 @@ import {
   type WorkspaceRead,
 } from './operations-connections'
 import {
+  handleOperationsCommandCenter,
+  mapAuditRow,
+  mapUpdateRow,
+} from './operations-command-center'
+import {
   operationsTaskRoute,
   type OperationsWrite,
 } from './operations-task-commands'
@@ -39,7 +44,9 @@ import {
   buildProcedure,
   emptyWorkflow,
   newTask,
+  normalizeProjectHealth,
   normalizeProjectStage,
+  type CommentKind,
   type ProjectTask,
   type ProjectWorkflow,
 } from '../../src/domain/operations'
@@ -71,6 +78,8 @@ type OperationsProjectRow = {
   completion: number | null
   workflow_json: string | null
   assets_json: string | null
+  health?: string | null
+  last_update_at?: string | null
   version: number | null
   created_at: string
   updated_at: string
@@ -98,6 +107,34 @@ type OperationsCommentRow = {
   author_user_id: string | null
   message: string
   created_at: string
+  parent_comment_id?: string | null
+  kind?: string | null
+  resolved_at?: string | null
+  resolved_by_user_id?: string | null
+  resolution_comment_id?: string | null
+}
+
+type OperationsUpdateRow = {
+  id: string
+  project_id: string
+  author_user_id: string | null
+  author_name: string
+  health: string
+  summary: string
+  metrics_json: string | null
+  created_at: string
+}
+
+type OperationsAuditRow = {
+  id: string
+  project_id: string
+  task_id: string | null
+  actor_user_id: string | null
+  actor_name: string
+  event_type: string
+  summary: string
+  payload_json: string | null
+  created_at: string
 }
 
 function normalizeOperationsAssets(
@@ -119,6 +156,8 @@ function projectFromRows(
   row: OperationsProjectRow,
   taskRows: OperationsTaskRow[],
   commentRows: OperationsCommentRow[],
+  updateRows: OperationsUpdateRow[] = [],
+  auditRows: OperationsAuditRow[] = [],
 ) {
   return {
     id: row.id,
@@ -139,6 +178,8 @@ function projectFromRows(
     status: row.status || 'Active',
     dueDate: row.due_date || '',
     completion: Number(row.completion || 0),
+    health: normalizeProjectHealth(row.health),
+    lastUpdateAt: row.last_update_at || undefined,
     assets: normalizeOperationsAssets(row.assets_json),
     workflow: {
       ...emptyWorkflow(),
@@ -163,7 +204,14 @@ function projectFromRows(
       authorId: comment.author_user_id || undefined,
       message: comment.message,
       createdAt: comment.created_at,
+      parentCommentId: comment.parent_comment_id || undefined,
+      kind: (comment.kind as CommentKind) || 'comment',
+      resolvedAt: comment.resolved_at || undefined,
+      resolvedByUserId: comment.resolved_by_user_id || undefined,
+      resolutionCommentId: comment.resolution_comment_id || undefined,
     })),
+    updates: updateRows.map(mapUpdateRow),
+    auditEvents: auditRows.map(mapAuditRow),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   }
@@ -192,7 +240,7 @@ export async function loadOperationsProject(
   tenantId: string,
   projectId: string,
 ) {
-  const [row, tasks, comments] = await Promise.all([
+  const [row, tasks, comments, updates, auditEvents] = await Promise.all([
     env.DB.prepare(
       'SELECT * FROM operations_projects WHERE id=? AND tenant_id=?',
     )
@@ -208,8 +256,26 @@ export async function loadOperationsProject(
     )
       .bind(projectId, tenantId)
       .all<OperationsCommentRow>(),
+    env.DB.prepare(
+      'SELECT * FROM operations_project_updates WHERE project_id=? AND tenant_id=? ORDER BY created_at DESC LIMIT 50',
+    )
+      .bind(projectId, tenantId)
+      .all<OperationsUpdateRow>(),
+    env.DB.prepare(
+      'SELECT * FROM operations_project_audit_events WHERE project_id=? AND tenant_id=? ORDER BY created_at DESC LIMIT 100',
+    )
+      .bind(projectId, tenantId)
+      .all<OperationsAuditRow>(),
   ])
-  return row ? projectFromRows(row, tasks.results, comments.results) : null
+  return row
+    ? projectFromRows(
+        row,
+        tasks.results,
+        comments.results,
+        updates.results,
+        auditEvents.results,
+      )
+    : null
 }
 
 export async function handleOperations(
@@ -253,6 +319,18 @@ export async function handleOperations(
       read,
       options,
     )
+  const commandCenterResponse = await handleOperationsCommandCenter(
+    request,
+    env,
+    session,
+    author,
+    (id) =>
+      loadOperationsProject(env, session.tenantId, id) as Promise<
+        import('../../src/domain/operations').ProjectRecord | null
+      >,
+    save,
+  )
+  if (commandCenterResponse) return commandCenterResponse
   const taskResponse = await operationsTaskRoute(
     request,
     env,
@@ -1116,19 +1194,38 @@ export async function handleOperations(
       for (const task of tasks) {
         const previous = existing.tasks.find((t) => t.id === task.id)
         if (previous && previous.status !== task.status) {
+          const changeTime = new Date().toISOString()
           statements.push(
             env.DB.prepare(
-              `INSERT INTO operations_project_comments(id,tenant_id,project_id,author,message,created_at,task_id,author_user_id)
-            SELECT ?,?,?,?,?,?,?,? WHERE ${guard}`,
+              `INSERT INTO operations_project_comments(id,tenant_id,project_id,author,message,created_at,task_id,author_user_id,kind)
+            SELECT ?,?,?,?,?,?,?,?,'system' WHERE ${guard}`,
             ).bind(
               crypto.randomUUID(),
               session.tenantId,
               projectId,
               author,
               `Work status changed from ${previous.status} to ${task.status}.`,
-              new Date().toISOString(),
+              changeTime,
               task.id,
               session.userId,
+              ...guardArgs,
+            ),
+          )
+          statements.push(
+            env.DB.prepare(
+              `INSERT INTO operations_project_audit_events(id,tenant_id,project_id,task_id,actor_user_id,actor_name,event_type,summary,payload_json,created_at)
+               SELECT ?,?,?,?,?,?,?,?,?,? WHERE ${guard}`,
+            ).bind(
+              crypto.randomUUID(),
+              session.tenantId,
+              projectId,
+              task.id,
+              session.userId,
+              author,
+              'task_status_changed',
+              `Changed "${task.title}" from ${previous.status.replace(/_/g, ' ')} to ${task.status.replace(/_/g, ' ')}`,
+              JSON.stringify({ from: previous.status, to: task.status }),
+              changeTime,
               ...guardArgs,
             ),
           )
@@ -1139,21 +1236,42 @@ export async function handleOperations(
         ['dealId', 'Deal'],
         ['crmContactId', 'Primary client'],
       ] as const) {
-        if (body[key] !== undefined && body[key] !== existing[key])
+        if (body[key] !== undefined && body[key] !== existing[key]) {
+          const changeTime = new Date().toISOString()
+          const summary = `${label} connection ${body[key] ? (existing[key] ? 'replaced' : 'added') : 'removed'}.`
           statements.push(
             env.DB.prepare(
-              `INSERT INTO operations_project_comments(id,tenant_id,project_id,author,author_user_id,message,created_at) SELECT ?,?,?,?,?,?,? WHERE ${guard}`,
+              `INSERT INTO operations_project_comments(id,tenant_id,project_id,author,author_user_id,message,created_at,kind) SELECT ?,?,?,?,?,?,?,'system' WHERE ${guard}`,
             ).bind(
               crypto.randomUUID(),
               session.tenantId,
               projectId,
               author,
               session.userId,
-              `${label} connection ${body[key] ? (existing[key] ? 'replaced' : 'added') : 'removed'}.`,
-              new Date().toISOString(),
+              summary,
+              changeTime,
               ...guardArgs,
             ),
           )
+          statements.push(
+            env.DB.prepare(
+              `INSERT INTO operations_project_audit_events(id,tenant_id,project_id,task_id,actor_user_id,actor_name,event_type,summary,payload_json,created_at)
+               SELECT ?,?,?,?,?,?,?,?,?,? WHERE ${guard}`,
+            ).bind(
+              crypto.randomUUID(),
+              session.tenantId,
+              projectId,
+              null,
+              session.userId,
+              author,
+              'connection_changed',
+              summary,
+              JSON.stringify({ field: key }),
+              changeTime,
+              ...guardArgs,
+            ),
+          )
+        }
       }
       // Comments are append-only. Existing history and authors cannot be rewritten by a stale client.
       for (const value of (body.comments || []) as Array<
@@ -1163,10 +1281,36 @@ export async function handleOperations(
         const taskId = typeof value.taskId === 'string' ? value.taskId : ''
         if (taskId && !tasks.some((t) => t.id === taskId))
           return err('Comment task does not belong to this project')
+        const rawKind = typeof value.kind === 'string' ? value.kind : 'comment'
+        const commentKind = ['comment', 'change_request', 'update_reply'].includes(
+          rawKind,
+        )
+          ? rawKind
+          : 'comment'
+        const parentCommentId =
+          typeof value.parentCommentId === 'string' &&
+          value.parentCommentId.trim()
+            ? value.parentCommentId.trim()
+            : null
+        if (parentCommentId) {
+          if (commentKind === 'update_reply') {
+            const parentUpdate = await env.DB.prepare(
+              'SELECT id FROM operations_project_updates WHERE id=? AND project_id=? AND tenant_id=?',
+            )
+              .bind(parentCommentId, projectId, session.tenantId)
+              .first()
+            if (!parentUpdate)
+              return err('Parent update does not belong to this project')
+          } else if (
+            !existing.comments.some((c) => c.id === parentCommentId)
+          ) {
+            return err('Parent comment does not belong to this project')
+          }
+        }
         statements.push(
           env.DB.prepare(
-            `INSERT INTO operations_project_comments(id,tenant_id,project_id,author,message,created_at,task_id,author_user_id)
-              SELECT ?,?,?,?,?,?,?,? WHERE ${guard}`,
+            `INSERT INTO operations_project_comments(id,tenant_id,project_id,author,message,created_at,task_id,author_user_id,parent_comment_id,kind)
+              SELECT ?,?,?,?,?,?,?,?,?,? WHERE ${guard}`,
           ).bind(
             typeof value.id === 'string' && /^[\w-]{1,120}$/.test(value.id)
               ? value.id
@@ -1178,6 +1322,8 @@ export async function handleOperations(
             new Date().toISOString(),
             taskId || null,
             session.userId,
+            parentCommentId,
+            commentKind,
             ...guardArgs,
           ),
         )

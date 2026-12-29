@@ -15,6 +15,7 @@ import { getListingPresentation } from '../src/domain/listingPresentation'
 import { RosterSyncError, syncCompanyLicenseDataFromNY } from './lib/roster-sync'
 import { hrDirectoryQuery, hrEnhancedDirectoryQuery, hasHrExtendedTables } from './lib/hr-directory'
 import { handleOperations } from './lib/operations'
+import { handleUserOnboarding } from './lib/user-onboarding'
 import { handleHRWorkflows } from './lib/hr-workflows'
 import { handleHROrg, syncHrSearchRow } from './lib/hr-org'
 import { handleHRRecruiting, hydrateAcceptedInvitation } from './lib/hr-recruiting'
@@ -1996,6 +1997,13 @@ async function handleApi(request: Request, env: Env, path: string, url: URL, ctx
       dashboardLayout: displayPrefsObj.dashboardLayout ?? null,
       pinnedApps: Array.isArray(displayPrefsObj.pinnedApps) ? displayPrefsObj.pinnedApps : null,
     })
+  }
+
+  // GET / PUT /api/user/onboarding — role-aware getting started progress & dismissed tips
+  if (path === '/api/user/onboarding' && (method === 'GET' || method === 'PUT')) {
+    const session = await getSession(request, env.JWT_SECRET, env.DB)
+    if (!session) return authError()
+    return handleUserOnboarding(request, env, session)
   }
 
 

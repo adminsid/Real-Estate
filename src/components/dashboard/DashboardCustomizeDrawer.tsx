@@ -1,11 +1,22 @@
-import { useEffect } from 'react'
-import { ArrowDown, ArrowUp, Check, Columns2, RectangleHorizontal, RotateCcw, SlidersHorizontal, X } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  GripVertical,
+  RotateCcw,
+  SlidersHorizontal,
+  Sparkles,
+  X,
+} from 'lucide-react'
 import clsx from 'clsx'
 import {
   DASHBOARD_KPI_CATALOG,
+  DASHBOARD_PRESETS,
   DASHBOARD_WIDGET_CATALOG,
   isKpiAllowedForUser,
   isWidgetAllowedForUser,
+  moveWidgetToTarget,
   reorderWidgets,
   type DashboardKpiId,
   type DashboardLayoutPreferences,
@@ -33,6 +44,9 @@ export function DashboardCustomizeDrawer({
   onChange,
   onReset,
 }: DashboardCustomizeDrawerProps) {
+  const [dragId, setDragId] = useState<DashboardWidgetId | null>(null)
+  const [dropId, setDropId] = useState<DashboardWidgetId | null>(null)
+
   useEffect(() => {
     if (!isOpen) return
     const onKeyDown = (e: KeyboardEvent) => {
@@ -44,28 +58,37 @@ export function DashboardCustomizeDrawer({
 
   if (!isOpen) return null
 
-  const allowedKpis = DASHBOARD_KPI_CATALOG.filter((kpi) => isKpiAllowedForUser(kpi, userRole, can))
-  const allowedWidgetIds = new Set(
-    DASHBOARD_WIDGET_CATALOG.filter((w) => isWidgetAllowedForUser(w, userRole, can)).map((w) => w.id),
+  const allowedKpis = DASHBOARD_KPI_CATALOG.filter((kpi) =>
+    isKpiAllowedForUser(kpi, userRole, can),
   )
-  const orderedAllowedWidgets = layout.widgets.filter((w) => allowedWidgetIds.has(w.id))
+  const allowedWidgetIds = new Set(
+    DASHBOARD_WIDGET_CATALOG.filter((w) =>
+      isWidgetAllowedForUser(w, userRole, can),
+    ).map((w) => w.id),
+  )
+  const orderedAllowedWidgets = layout.widgets.filter((w) =>
+    allowedWidgetIds.has(w.id),
+  )
+  const availablePresets = DASHBOARD_PRESETS.filter(
+    (p) => !p.roles || (userRole ? p.roles.includes(userRole) : false),
+  )
 
   const toggleKpi = (kpiId: DashboardKpiId) => {
     const exists = layout.kpis.includes(kpiId)
     if (exists) {
       if (layout.kpis.length <= 1) return
       onChange({ ...layout, kpis: layout.kpis.filter((k) => k !== kpiId) })
+    } else if (layout.kpis.length >= 4) {
+      onChange({ ...layout, kpis: [...layout.kpis.slice(1), kpiId] })
     } else {
-      if (layout.kpis.length >= 4) {
-        onChange({ ...layout, kpis: [...layout.kpis.slice(1), kpiId] })
-      } else {
-        onChange({ ...layout, kpis: [...layout.kpis, kpiId] })
-      }
+      onChange({ ...layout, kpis: [...layout.kpis, kpiId] })
     }
   }
 
   const toggleWidget = (id: DashboardWidgetId) => {
-    const next = layout.widgets.map((w) => (w.id === id ? { ...w, visible: !w.visible } : w))
+    const next = layout.widgets.map((w) =>
+      w.id === id ? { ...w, visible: !w.visible } : w,
+    )
     onChange({ ...layout, widgets: next })
   }
 
@@ -73,17 +96,33 @@ export function DashboardCustomizeDrawer({
     const meta = DASHBOARD_WIDGET_CATALOG.find((m) => m.id === id)
     if (!meta?.allowHalf) return
     const next = layout.widgets.map((w) =>
-      w.id === id ? { ...w, span: w.span === 'half' ? ('full' as const) : ('half' as const) } : w,
+      w.id === id
+        ? { ...w, span: w.span === 'half' ? ('full' as const) : ('half' as const) }
+        : w,
     )
     onChange({ ...layout, widgets: next })
   }
 
   const moveWidget = (id: DashboardWidgetId, direction: 'up' | 'down') => {
-    onChange({ ...layout, widgets: reorderWidgets(layout.widgets, id, direction) })
+    onChange({
+      ...layout,
+      widgets: reorderWidgets(layout.widgets, id, direction),
+    })
+  }
+
+  const handleDrop = (targetId: DashboardWidgetId) => {
+    if (dragId && dragId !== targetId) {
+      onChange({
+        ...layout,
+        widgets: moveWidgetToTarget(layout.widgets, dragId, targetId),
+      })
+    }
+    setDragId(null)
+    setDropId(null)
   }
 
   return (
-    <div className="fixed inset-0 z-50 overflow-hidden bg-black/45 backdrop-blur-[1px]">
+    <div className="fixed inset-0 z-50 overflow-hidden bg-black/40 backdrop-blur-[1px]">
       <div className="absolute inset-0" onClick={onClose} />
 
       <div className="fixed inset-y-0 right-0 flex max-w-full pl-8">
@@ -100,9 +139,13 @@ export function DashboardCustomizeDrawer({
                 <SlidersHorizontal className="h-4 w-4" />
               </div>
               <div>
-                <h2 className="text-sm font-bold text-ws-ink-strong">Customize Dashboard</h2>
+                <h2 className="text-sm font-bold text-ws-ink-strong">
+                  Add Widgets &amp; Presets
+                </h2>
                 <p className="text-[11px] text-ws-ink-muted">
-                  {isSaving ? 'Syncing to your account…' : 'Synced automatically across devices'}
+                  {isSaving
+                    ? 'Saving to your account…'
+                    : 'Synced automatically across devices'}
                 </p>
               </div>
             </div>
@@ -118,19 +161,43 @@ export function DashboardCustomizeDrawer({
 
           {/* Scrollable Body */}
           <div className="flex-1 overflow-y-auto p-5 space-y-6">
+            {/* 1-Click Presets */}
+            <section>
+              <div className="flex items-center gap-1.5 mb-2">
+                <Sparkles className="h-3.5 w-3.5 text-ws-primary" />
+                <h3 className="text-xs font-bold uppercase tracking-wide text-ws-ink-subtle">
+                  1-Click Layout Presets
+                </h3>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                {availablePresets.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => onChange(preset.build())}
+                    className="rounded-ws-md border border-ws-border bg-ws-subtle/70 p-2.5 text-left hover:border-ws-primary hover:bg-ws-surface transition-all cursor-pointer"
+                  >
+                    <p className="text-xs font-bold text-ws-ink-strong">
+                      {preset.name}
+                    </p>
+                    <p className="mt-0.5 text-[10.5px] leading-snug text-ws-ink-muted">
+                      {preset.description}
+                    </p>
+                  </button>
+                ))}
+              </div>
+            </section>
+
             {/* KPI Picker */}
             <section>
               <div className="flex items-center justify-between mb-2">
                 <h3 className="text-xs font-bold uppercase tracking-wide text-ws-ink-subtle">
-                  KPI Snapshot Metrics
+                  Top KPI Numbers
                 </h3>
                 <span className="text-[11px] font-semibold text-ws-ink-muted tabular-nums">
                   {layout.kpis.length}/4 selected
                 </span>
               </div>
-              <p className="text-xs text-ws-ink-muted mb-3">
-                Choose up to 4 headline numbers for the top strip.
-              </p>
               <div className="grid grid-cols-2 gap-2">
                 {allowedKpis.map((kpi) => {
                   const selected = layout.kpis.includes(kpi.id)
@@ -149,8 +216,12 @@ export function DashboardCustomizeDrawer({
                       )}
                     >
                       <div className="min-w-0">
-                        <p className="text-xs font-semibold truncate">{kpi.label}</p>
-                        <p className="text-[10px] text-ws-ink-muted line-clamp-1 mt-0.5">{kpi.description}</p>
+                        <p className="text-xs font-semibold truncate">
+                          {kpi.label}
+                        </p>
+                        <p className="text-[10px] text-ws-ink-muted line-clamp-1 mt-0.5">
+                          {kpi.description}
+                        </p>
                       </div>
                       <span
                         className={clsx(
@@ -168,30 +239,56 @@ export function DashboardCustomizeDrawer({
               </div>
             </section>
 
-            {/* Widget Visibility, Order & Width */}
+            {/* Widget Visibility, Drag Order & Width */}
             <section>
               <h3 className="text-xs font-bold uppercase tracking-wide text-ws-ink-subtle mb-1">
-                Widgets & Layout Order
+                Widgets &amp; Order
               </h3>
               <p className="text-xs text-ws-ink-muted mb-3">
-                Toggle widgets on/off, adjust width, and set their display order.
+                Toggle widgets on or off, drag rows to reorder, or pick Half vs.
+                Full width.
               </p>
 
               <div className="space-y-2">
                 {orderedAllowedWidgets.map((widget, index) => {
-                  const meta = DASHBOARD_WIDGET_CATALOG.find((m) => m.id === widget.id)
+                  const meta = DASHBOARD_WIDGET_CATALOG.find(
+                    (m) => m.id === widget.id,
+                  )
                   if (!meta) return null
                   return (
                     <div
                       key={widget.id}
+                      draggable
+                      onDragStart={() => setDragId(widget.id)}
+                      onDragOver={(e) => {
+                        e.preventDefault()
+                        if (dropId !== widget.id) setDropId(widget.id)
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault()
+                        handleDrop(widget.id)
+                      }}
+                      onDragEnd={() => {
+                        setDragId(null)
+                        setDropId(null)
+                      }}
                       className={clsx(
-                        'rounded-ws-md border p-3 transition-colors',
+                        'rounded-ws-md border p-3 transition-all',
                         widget.visible
                           ? 'border-ws-border bg-ws-surface'
                           : 'border-ws-border-subtle bg-ws-subtle/70 opacity-70',
+                        dropId === widget.id &&
+                          dragId !== widget.id &&
+                          'border-ws-primary ring-1 ring-ws-primary',
                       )}
                     >
-                      <div className="flex items-start gap-2.5">
+                      <div className="flex items-start gap-2">
+                        <span
+                          className="mt-0.5 cursor-grab text-ws-ink-muted active:cursor-grabbing"
+                          title="Drag to reorder"
+                        >
+                          <GripVertical className="h-4 w-4" />
+                        </span>
                         <input
                           type="checkbox"
                           checked={widget.visible}
@@ -200,7 +297,9 @@ export function DashboardCustomizeDrawer({
                           className="mt-0.5 h-4 w-4 rounded border-ws-border-input text-ws-primary cursor-pointer"
                         />
                         <div className="min-w-0 flex-1">
-                          <p className="text-xs font-bold text-ws-ink-strong">{meta.title}</p>
+                          <p className="text-xs font-bold text-ws-ink-strong">
+                            {meta.title}
+                          </p>
                           <p className="text-[11px] text-ws-ink-muted mt-0.5 leading-snug">
                             {meta.description}
                           </p>
@@ -211,15 +310,9 @@ export function DashboardCustomizeDrawer({
                             <button
                               type="button"
                               onClick={() => toggleSpan(widget.id)}
-                              title={widget.span === 'half' ? 'Expand to full width' : 'Shrink to half width'}
-                              aria-label={widget.span === 'half' ? `Make ${meta.title} full width` : `Make ${meta.title} half width`}
-                              className="rounded-ws-xs border border-ws-border p-1 text-ws-ink-muted hover:bg-ws-hover hover:text-ws-ink cursor-pointer"
+                              className="rounded-ws-xs border border-ws-border bg-ws-subtle px-2 py-0.5 text-[10.5px] font-semibold text-ws-ink-secondary hover:bg-ws-hover cursor-pointer"
                             >
-                              {widget.span === 'half' ? (
-                                <Columns2 className="h-3.5 w-3.5" />
-                              ) : (
-                                <RectangleHorizontal className="h-3.5 w-3.5" />
-                              )}
+                              {widget.span === 'half' ? 'Half' : 'Full'}
                             </button>
                           )}
                           <button
@@ -230,7 +323,7 @@ export function DashboardCustomizeDrawer({
                             aria-label={`Move ${meta.title} up`}
                             className="rounded-ws-xs border border-ws-border p-1 text-ws-ink-muted hover:bg-ws-hover hover:text-ws-ink disabled:opacity-30 cursor-pointer"
                           >
-                            <ArrowUp className="h-3.5 w-3.5" />
+                            <ArrowUp className="h-3 w-3" />
                           </button>
                           <button
                             type="button"
@@ -240,7 +333,7 @@ export function DashboardCustomizeDrawer({
                             aria-label={`Move ${meta.title} down`}
                             className="rounded-ws-xs border border-ws-border p-1 text-ws-ink-muted hover:bg-ws-hover hover:text-ws-ink disabled:opacity-30 cursor-pointer"
                           >
-                            <ArrowDown className="h-3.5 w-3.5" />
+                            <ArrowDown className="h-3 w-3" />
                           </button>
                         </div>
                       </div>
@@ -258,7 +351,7 @@ export function DashboardCustomizeDrawer({
               onClick={onReset}
               className="inline-flex items-center gap-1.5 text-xs font-semibold text-ws-ink-secondary hover:text-ws-ink-strong cursor-pointer"
             >
-              <RotateCcw className="h-3.5 w-3.5" /> Reset to role default
+              <RotateCcw className="h-3.5 w-3.5" /> Reset to default
             </button>
             <button
               type="button"

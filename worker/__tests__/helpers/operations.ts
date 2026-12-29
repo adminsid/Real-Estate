@@ -104,6 +104,12 @@ export function setup(
       'utf8',
     ),
   )
+  sqlite.exec(
+    readFileSync(
+      'worker/db/migrations/089_operations_command_center.sql',
+      'utf8',
+    ),
+  )
   const env = {
     DB: db,
     JWT_SECRET: TEST_JWT_SECRET,

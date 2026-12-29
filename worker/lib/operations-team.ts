@@ -243,7 +243,7 @@ export async function handleOperationsTeam(
     )
   statements.push(
     env.DB.prepare(
-      `INSERT INTO operations_project_comments(id,tenant_id,project_id,author,author_user_id,message,created_at) SELECT ?,?,?,?,?,?,? WHERE ${winner}`,
+      `INSERT INTO operations_project_comments(id,tenant_id,project_id,author,author_user_id,message,created_at,kind) SELECT ?,?,?,?,?,?,?,'system' WHERE ${winner}`,
     ).bind(
       crypto.randomUUID(),
       actor.tenantId,
@@ -251,6 +251,22 @@ export async function handleOperationsTeam(
       author,
       actor.userId,
       message,
+      now,
+      ...winArgs,
+    ),
+    env.DB.prepare(
+      `INSERT INTO operations_project_audit_events(id,tenant_id,project_id,task_id,actor_user_id,actor_name,event_type,summary,payload_json,created_at)
+       SELECT ?,?,?,?,?,?,?,?,?,? WHERE ${winner}`,
+    ).bind(
+      crypto.randomUUID(),
+      actor.tenantId,
+      projectId,
+      null,
+      actor.userId,
+      author,
+      `team_${action}`,
+      message,
+      JSON.stringify({ targetUserId: target, action }),
       now,
       ...winArgs,
     ),

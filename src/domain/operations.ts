@@ -35,11 +35,17 @@ export const TASK_STATUSES = [
   'done',
 ] as const
 export type TaskStatus = (typeof TASK_STATUSES)[number]
+export type ProjectHealth = 'on_track' | 'needs_attention' | 'behind'
+export const HEALTH_LABELS: Record<ProjectHealth, string> = {
+  on_track: 'On track',
+  needs_attention: 'Needs attention',
+  behind: 'Behind',
+}
 export const STATUS_LABELS: Record<TaskStatus, string> = {
   todo: 'To do',
   in_progress: 'In progress',
-  in_review: 'In review',
-  changes_required: 'Changes requested',
+  in_review: 'Waiting review',
+  changes_required: 'Needs changes',
   approved: 'Approved',
   done: 'Done',
 }
@@ -73,6 +79,12 @@ export interface ProjectAsset {
   url: string
   hero: boolean
 }
+export type CommentKind =
+  | 'comment'
+  | 'change_request'
+  | 'update_reply'
+  | 'system'
+
 export interface ProjectComment {
   id: string
   author: string
@@ -80,6 +92,42 @@ export interface ProjectComment {
   message: string
   createdAt: string
   taskId?: string
+  parentCommentId?: string
+  kind?: CommentKind
+  resolvedAt?: string
+  resolvedByUserId?: string
+  resolutionCommentId?: string
+}
+
+export interface ProjectUpdateMetrics {
+  doneTasks: number
+  totalTasks: number
+  overdueCount: number
+  reviewCount: number
+  currentStage: ProjectStage
+}
+
+export interface ProjectUpdate {
+  id: string
+  projectId: string
+  authorUserId?: string
+  authorName: string
+  health: ProjectHealth
+  summary: string
+  metrics: ProjectUpdateMetrics
+  createdAt: string
+}
+
+export interface ProjectAuditEvent {
+  id: string
+  projectId: string
+  taskId?: string
+  actorUserId?: string
+  actorName: string
+  eventType: string
+  summary: string
+  payload?: Record<string, unknown>
+  createdAt: string
 }
 export interface ProjectWorkflow {
   collaboratorIds?: string[]
@@ -133,6 +181,144 @@ export interface ProjectRecord {
   assets: ProjectAsset[]
   comments: ProjectComment[]
   workflow: ProjectWorkflow
+  health?: ProjectHealth
+  lastUpdateAt?: string
+  updates?: ProjectUpdate[]
+  auditEvents?: ProjectAuditEvent[]
+}
+
+export interface ProjectSummary {
+  id: string
+  name: string
+  propertyAddress: string
+  clientName: string
+  owner: string
+  ownerUserId: string
+  status: ProjectStatus
+  currentStage: ProjectStage
+  health: ProjectHealth
+  lastUpdateAt: string | null
+  isStaleUpdate: boolean
+  signedDate: string
+  dueDate: string
+  completion: number
+  listingId: string
+  dealId: string
+  crmContactId: string
+  heroPhotoUrl: string
+  totalTasks: number
+  doneTasks: number
+  openTasks: number
+  overdueCount: number
+  reviewCount: number
+  changesRequestedCount: number
+  blockedCount: number
+  mlsUrgentCount: number
+  mlsOverdueCount: number
+  acceptedTeamCount: number
+  pendingInvitesCount: number
+  nextTask: {
+    id: string
+    title: string
+    dueDate: string
+    status: TaskStatus
+    owner: string
+  } | null
+  latestUpdate: ProjectUpdate | null
+  updatedAt: string
+  capabilities?: {
+    manage: boolean
+    transfer: boolean
+    delete: boolean
+    approve: boolean
+  }
+}
+
+export interface PortfolioSummaryStats {
+  activeProjects: number
+  needsAttention: number
+  overdueTasks: number
+  waitingReview: number
+  dueToday: number
+  returnedToMe: number
+  unresolvedOwnerCount: number
+  staleCount: number
+}
+
+export interface PortfolioSummaryResponse {
+  projects: ProjectSummary[]
+  total: number
+  hasMore: boolean
+  nextOffset: number
+  stats: PortfolioSummaryStats
+}
+
+export interface ReviewQueueItem {
+  projectId: string
+  projectName: string
+  propertyAddress: string
+  clientName: string
+  projectOwner: string
+  projectVersion: number
+  projectAssets: ProjectAsset[]
+  task: ProjectTask
+  waitingSince: string
+  isMls: boolean
+  isOverdue: boolean
+  comments: ProjectComment[]
+  unresolvedChanges: number
+}
+
+export interface MyWorkItem {
+  projectId: string
+  projectName: string
+  propertyAddress: string
+  projectStage: ProjectStage
+  projectHealth: ProjectHealth
+  task: ProjectTask
+  bucket: 'returned' | 'overdue' | 'today' | 'week' | 'later'
+  isBlocked: boolean
+  blockerTitle: string
+}
+
+export interface PulseUpdateItem extends ProjectUpdate {
+  projectName: string
+  propertyAddress: string
+  projectStage: ProjectStage
+  projectOwner: string
+  heroPhotoUrl: string
+  replies: ProjectComment[]
+}
+
+export interface StaleProjectItem {
+  id: string
+  name: string
+  propertyAddress: string
+  owner: string
+  currentStage: ProjectStage
+  lastUpdateAt: string | null
+  daysSinceUpdate: number | null
+}
+
+export interface PulseResponse {
+  updates: PulseUpdateItem[]
+  staleProjects: StaleProjectItem[]
+}
+
+export interface InboxItem {
+  id: string
+  kind: 'returned' | 'review' | 'invitation' | 'alert_update'
+  projectId: string
+  projectName: string
+  propertyAddress: string
+  taskId?: string
+  title: string
+  subtitle: string
+  actorName: string
+  createdAt: string
+  urgent: boolean
+  invitation?: ProjectInvitation
+  health?: ProjectHealth
 }
 export interface OperationsMember {
   avatarUrl?: string | null
@@ -535,4 +721,64 @@ export function taskAssetSnapshot(
         : null
     }),
   )
+}
+
+export function normalizeProjectHealth(value: unknown): ProjectHealth {
+  if (value === 'needs_attention' || value === 'behind' || value === 'on_track')
+    return value
+  return 'on_track'
+}
+
+export function isMlsTask(task: Pick<ProjectTask, 'presetKey'>): boolean {
+  return !!task.presetKey && task.presetKey.startsWith('mls:')
+}
+
+export function isSocialTask(
+  task: Pick<ProjectTask, 'presetKey' | 'platform'>,
+): boolean {
+  return (
+    (!!task.presetKey && task.presetKey.startsWith('content:')) ||
+    !!(task.platform && task.platform !== 'MLS')
+  )
+}
+
+export function isSystemComment(comment: ProjectComment): boolean {
+  if (comment.kind === 'system') return true
+  if (comment.kind === 'change_request' || comment.kind === 'update_reply')
+    return false
+  const msg = comment.message || ''
+  return (
+    /^Work status changed from /.test(msg) ||
+    /^(Listing|Deal|Primary client) connection (added|replaced|removed)\.$/.test(
+      msg,
+    ) ||
+    / (accepted|declined) the project invitation\.$/.test(msg) ||
+    / invited .+ to the project\.$/.test(msg) ||
+    / removed .+ from the project\.$/.test(msg) ||
+    / left the project\.$/.test(msg) ||
+    / assigned .+ as project lead\.$/.test(msg)
+  )
+}
+
+export function projectHeroPhoto(assets: readonly ProjectAsset[]): string {
+  const hero = assets.find((a) => a.kind === 'photo' && a.hero && a.url)
+  if (hero) return hero.url
+  const firstPhoto = assets.find((a) => a.kind === 'photo' && a.url)
+  return firstPhoto?.url || ''
+}
+
+export function formatRelativeAge(isoString: string | null | undefined): string {
+  if (!isoString) return 'No update yet'
+  const ts = Date.parse(isoString)
+  if (!Number.isFinite(ts)) return ''
+  const diffMs = Date.now() - ts
+  if (diffMs < 60_000) return 'Just now'
+  const mins = Math.floor(diffMs / 60_000)
+  if (mins < 60) return `${mins}m ago`
+  const hours = Math.floor(mins / 60)
+  if (hours < 24) return `${hours}h ago`
+  const days = Math.floor(hours / 24)
+  if (days === 1) return 'Yesterday'
+  if (days < 30) return `${days}d ago`
+  return `${Math.floor(days / 30)}mo ago`
 }

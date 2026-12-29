@@ -1,5 +1,5 @@
 import { ConnectionStatus } from './ConnectionStatus'
-import { Menu, Target } from 'lucide-react'
+import { HelpCircle, Menu, Target } from 'lucide-react'
 import { useAuth } from '@/context/AuthContext'
 import { useWorkspace } from '@/context/WorkspaceContext'
 import { Link } from 'react-router-dom'
@@ -8,6 +8,7 @@ import { NotificationBell } from './NotificationBell'
 import { AppsMenu } from './AppsMenu'
 import { HeaderStatusWidget } from './HeaderStatusWidget'
 import { AccountMenu } from './AccountMenu'
+import { openQuickGuide } from './QuickGuideDrawer'
 
 interface HeaderProps {
   title?: string
@@ -56,6 +57,19 @@ export function Header({ title }: HeaderProps) {
           title="Prime View — Your Daily Lens"
         >
           <Target className="h-5 w-5" />
+        </button>
+      )}
+
+      {/* Quick Guide Trigger (contextual to current app) */}
+      {user && (
+        <button
+          type="button"
+          onClick={() => openQuickGuide()}
+          className="p-2 rounded-xl hover:bg-gray-100 transition-colors text-gray-600 hover:text-brand-navy cursor-pointer"
+          aria-label="Open Quick Guide for this page"
+          title="Quick Guide"
+        >
+          <HelpCircle className="h-5 w-5" />
         </button>
       )}
 

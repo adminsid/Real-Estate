@@ -980,18 +980,28 @@ export function TransactionsPage() {
                           {transactions.length === 0 ? (
                             <EmptyState
                               icon={Plus}
-                              title="No deals in your pipeline"
-                              description="Create your first deal to get started."
+                              title="Start your deal pipeline"
+                              description="Track active buyers, sellers, contracts, and target closings in one organized place."
+                              highlights={[
+                                'Auto-linked listings & clients',
+                                'Closing checklists built in',
+                                'Custom board columns & totals',
+                              ]}
                               ctaLabel="Create your first deal"
                               onCTA={() => setIsNewModalOpen(true)}
+                              secondaryCtaLabel="Open Projects"
+                              secondaryHref="/operations"
+                              className="border-0 py-6"
                             />
                           ) : (
                             <EmptyState
                               icon={Search}
+                              tone="filtered"
                               title="No matching deals found"
                               description="Try clearing some filters or adjusting your search."
                               ctaLabel="Clear filters"
                               onCTA={clearFilters}
+                              className="border-0 py-6"
                             />
                           )}
                         </td>
@@ -1122,14 +1132,22 @@ export function TransactionsPage() {
                     {transactions.length === 0 ? (
                       <EmptyState
                         icon={Plus}
-                        title="No deals in your pipeline"
-                        description="Create your first deal to get started."
+                        title="Start your deal pipeline"
+                        description="Track active buyers, sellers, contracts, and target closings in one organized place."
+                        highlights={[
+                          'Auto-linked listings & clients',
+                          'Closing checklists built in',
+                          'Custom board columns & totals',
+                        ]}
                         ctaLabel="Create your first deal"
                         onCTA={() => setIsNewModalOpen(true)}
+                        secondaryCtaLabel="Open Projects"
+                        secondaryHref="/operations"
                       />
                     ) : (
                       <EmptyState
                         icon={Search}
+                        tone="filtered"
                         title="No matching deals found"
                         description="Try clearing some filters or adjusting your search."
                         ctaLabel="Clear filters"

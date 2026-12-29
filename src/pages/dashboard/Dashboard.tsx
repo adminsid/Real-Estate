@@ -1,14 +1,16 @@
 import '@/components/dashboard/dashboard.css'
 import { useState, useEffect, useCallback, useMemo } from 'react'
-import { Link } from 'react-router-dom'
-import { LayoutGrid, Plus, SlidersHorizontal, X } from 'lucide-react'
+import { Check, Compass, Plus, RotateCcw, SlidersHorizontal, X } from 'lucide-react'
 import { Layout } from '@/components/layout/Layout'
 import { confirmAction, toast } from '@/lib/feedback'
 import { useAuth } from '@/context/AuthContext'
 import { useAllowedApps } from '@/hooks/useAllowedApps'
 import { useDashboardPreferences } from '@/hooks/useDashboardPreferences'
+import { useUserOnboarding } from '@/hooks/useUserOnboarding'
 import { UnifiedDashboard } from '@/components/dashboard/UnifiedDashboard'
 import { DashboardCustomizeDrawer } from '@/components/dashboard/DashboardCustomizeDrawer'
+import { GettingStartedCard } from '@/components/dashboard/GettingStartedCard'
+import { GuidedWorkflowDrawer } from '@/components/dashboard/GuidedWorkflowDrawer'
 import type { QuickLink, UserRole } from '@/types'
 
 interface TenantDashboardSettings {
@@ -29,8 +31,20 @@ export function DashboardPage() {
     saveLayout,
     resetLayout,
   } = useDashboardPreferences()
+  const {
+    state: onboarding,
+    saving: isSavingOnboarding,
+    dismiss: dismissOnboarding,
+    completeStep: completeOnboardingStep,
+    uncompleteStep: uncompleteOnboardingStep,
+  } = useUserOnboarding()
 
   const [isCustomizeOpen, setIsCustomizeOpen] = useState(false)
+  const [isEditingLayout, setIsEditingLayout] = useState(false)
+  const [workflowDrawer, setWorkflowDrawer] = useState<{
+    open: boolean
+    workflowId?: string | null
+  }>({ open: false, workflowId: null })
   const [stats, setStats] = useState({
     company: { activeListings: 0, crmContacts: 0, transactions: 0, network: 0, commissionVolume: 0 },
     agent: { activeListings: 0, crmContacts: 0, transactions: 0, network: 0, commissionVolume: 0 },
@@ -233,23 +247,75 @@ export function DashboardPage() {
           </div>
 
           <div className="flex items-center gap-2">
-            <Link
-              to="/apps"
-              className="inline-flex items-center gap-1.5 rounded-ws-sm border border-ws-border bg-ws-surface px-3 py-2 text-xs font-semibold text-ws-ink-secondary hover:bg-ws-subtle hover:text-ws-ink-strong transition-colors"
-            >
-              <LayoutGrid className="h-3.5 w-3.5" />
-              Apps
-            </Link>
             <button
               type="button"
-              onClick={() => setIsCustomizeOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-ws-sm border border-ws-border bg-ws-surface px-3 py-2 text-xs font-semibold text-ws-ink-strong hover:border-ws-border-strong hover:bg-ws-subtle transition-colors cursor-pointer"
+              onClick={() => setWorkflowDrawer({ open: true, workflowId: null })}
+              className="inline-flex items-center gap-1.5 rounded-ws-sm bg-ws-primary px-3.5 py-2 text-xs font-semibold text-ws-primary-foreground hover:bg-ws-primary-hover transition-colors cursor-pointer"
             >
-              <SlidersHorizontal className="h-3.5 w-3.5 text-ws-primary" />
-              Customize Dashboard
+              <Compass className="h-3.5 w-3.5" />
+              Start a Workflow
             </button>
+            {isEditingLayout ? (
+              <button
+                type="button"
+                onClick={() => setIsEditingLayout(false)}
+                className="inline-flex items-center gap-1.5 rounded-ws-sm border border-emerald-600 bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700 transition-colors cursor-pointer"
+              >
+                <Check className="h-3.5 w-3.5" />
+                Done Editing
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setIsEditingLayout(true)}
+                className="inline-flex items-center gap-1.5 rounded-ws-sm border border-ws-border bg-ws-surface px-3 py-2 text-xs font-semibold text-ws-ink-strong hover:border-ws-border-strong hover:bg-ws-subtle transition-colors cursor-pointer"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5 text-ws-primary" />
+                Edit Dashboard
+              </button>
+            )}
           </div>
         </div>
+
+        {/* Direct On-Canvas Edit Mode Bar */}
+        {isEditingLayout && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-ws-md border border-sky-200 bg-sky-50/80 px-4 py-2.5 text-xs">
+            <p className="font-medium text-slate-800">
+              <strong>Editing layout:</strong> Drag any widget to reorder, switch Half / Full width, or hide cards.
+            </p>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setIsCustomizeOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-ws-sm bg-white border border-sky-300 px-3 py-1.5 text-xs font-semibold text-sky-900 hover:bg-sky-100/60 cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5" /> Add Widgets &amp; Presets
+              </button>
+              <button
+                type="button"
+                onClick={() => void resetLayout()}
+                className="inline-flex items-center gap-1 rounded-ws-sm px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
+              >
+                <RotateCcw className="h-3.5 w-3.5" /> Reset
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Role-Aware Getting Started Checklist (auto-shown for new accounts until dismissed) */}
+        {onboarding && !onboarding.dismissed && !isEditingLayout && (
+          <GettingStartedCard
+            state={onboarding}
+            saving={isSavingOnboarding}
+            onDismiss={dismissOnboarding}
+            onToggleStep={(stepId, done) =>
+              done
+                ? completeOnboardingStep(stepId)
+                : uncompleteOnboardingStep(stepId)
+            }
+            onCustomizeDashboard={() => setIsCustomizeOpen(true)}
+          />
+        )}
 
         {/* Unified Composable Widget Grid */}
         <UnifiedDashboard
@@ -258,8 +324,22 @@ export function DashboardPage() {
           allowedApps={allowedApps}
           visibleQuickLinks={visibleQuickLinks}
           onEditQuickLinks={openUserQuickLinksEditor}
+          isEditing={isEditingLayout}
+          onUpdateLayout={(next) => void saveLayout(next)}
+          onOpenWorkflow={(wfId) =>
+            setWorkflowDrawer({ open: true, workflowId: wfId || null })
+          }
           baseStats={stats}
           baseStatsLoading={isLoading}
+        />
+
+        {/* Real Estate Guided Workflows Drawer */}
+        <GuidedWorkflowDrawer
+          isOpen={workflowDrawer.open}
+          initialWorkflowId={workflowDrawer.workflowId}
+          userRole={user?.role}
+          userId={user?.id}
+          onClose={() => setWorkflowDrawer({ open: false, workflowId: null })}
         />
 
         {/* Customize Dashboard Slide-over Drawer */}

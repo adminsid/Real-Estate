@@ -2,6 +2,8 @@ import type { ContactLaunch } from '@/components/marketing/CRMContactLinks'
 import { lazy, Suspense, useEffect, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { Download, MoreHorizontal, Plus, Search, SlidersHorizontal, X } from 'lucide-react'
+import { EmptyState } from '@/components/common/EmptyState'
+import { CheckCircle2, Users } from 'lucide-react'
 import { Layout } from '@/components/layout/Layout'
 import { confirmAction } from '@/lib/feedback'
 import { Pagination } from '@/components/common/Pagination'
@@ -775,8 +777,62 @@ export function CRMPage() {
                 />
               )}
               {!contacts.loading && rows.length === 0 && (
-                <div className="crm-empty">
-                  {area === 'today' ? 'No follow-ups due.' : 'No matching contacts.'}
+                <div className="p-4">
+                  {area === 'today' ? (
+                    <EmptyState
+                      icon={CheckCircle2}
+                      tone="done"
+                      title="You're all caught up on follow-ups"
+                      description="No overdue or due-today client follow-ups right now."
+                      ctaLabel="View all contacts"
+                      onCTA={() => patch({ area: 'contacts', action: '' })}
+                      secondaryCtaLabel="Add a client"
+                      onSecondaryCTA={() => setEditing(true)}
+                    />
+                  ) : query || filterCount > 0 ? (
+                    <EmptyState
+                      icon={Search}
+                      tone="filtered"
+                      title="No contacts match your filters"
+                      description="Clear your search or filters to see your full client list."
+                      ctaLabel="Clear filters"
+                      onCTA={() =>
+                        patch({
+                          q: '',
+                          type: '',
+                          budget_bracket: '',
+                          assigned_to: '',
+                          archived: '',
+                          tags: '',
+                          has_phone: '',
+                          has_email: '',
+                          has_full_name: '',
+                          has_address: '',
+                          has_source: '',
+                          restricted: '',
+                        })
+                      }
+                    />
+                  ) : (
+                    <EmptyState
+                      icon={Users}
+                      title="Start building your CRM"
+                      description="Keep every buyer, seller, and lead organized with follow-up reminders and deal history."
+                      highlights={[
+                        'Daily Today follow-up queue',
+                        'Linked to listings & deals',
+                        'Import contacts in seconds',
+                      ]}
+                      ctaLabel="Add your first contact"
+                      onCTA={() => setEditing(true)}
+                      secondaryCtaLabel={
+                        user?.directoryEnabled ? 'Import from Address Book' : undefined
+                      }
+                      secondaryHref={
+                        user?.directoryEnabled ? '/contacts?import=1' : undefined
+                      }
+                    />
+                  )}
                 </div>
               )}
               <Pagination

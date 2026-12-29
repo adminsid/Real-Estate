@@ -7,6 +7,7 @@ import { isOpenDashboardDeal, isUpcomingClosing } from './upcoming-closings'
 import {
   DASHBOARD_WIDGET_CATALOG,
   isWidgetAllowedForUser,
+  moveWidgetToTarget,
   type DashboardKpiId,
   type DashboardLayoutPreferences,
   type DashboardWidgetId,
@@ -14,18 +15,34 @@ import {
 import {
   ActiveListingsWidget,
   CrmFollowupsWidget,
+  DailyPortalsWidget,
+  GuidedWorkflowsWidget,
   KpiStripWidget,
+  MyProjectTasksWidget,
   NeedsAttentionWidget,
   NetworkActivityWidget,
   OperationsProjectsWidget,
   PinnedAppsWidget,
   PipelineStagesWidget,
+  TeamPulseWidget,
   UpcomingClosingsWidget,
   WorkflowGuideWidget,
   type AttentionRow,
   type DashboardKpiValue,
   type DashboardTx,
 } from './DashboardWidgets'
+import {
+  loadMyWork,
+  loadPulse,
+  saveTask,
+} from '@/pages/operations/operations-api'
+import { toast } from '@/lib/feedback'
+import {
+  STATUS_LABELS,
+  type MyWorkItem,
+  type PulseResponse,
+  type TaskStatus,
+} from '@/domain/operations'
 import type { AppModule, QuickLink } from '@/types'
 
 interface UnifiedDashboardProps {
@@ -34,6 +51,9 @@ interface UnifiedDashboardProps {
   allowedApps: AppModule[]
   visibleQuickLinks: QuickLink[]
   onEditQuickLinks?: () => void
+  isEditing?: boolean
+  onUpdateLayout?: (next: DashboardLayoutPreferences) => void
+  onOpenWorkflow?: (workflowId?: string) => void
   baseStats: {
     company: { activeListings: number; crmContacts: number; transactions: number; network: number; commissionVolume: number }
     agent: { activeListings: number; crmContacts: number; transactions: number; network: number; commissionVolume: number }
@@ -47,6 +67,9 @@ export function UnifiedDashboard({
   allowedApps,
   visibleQuickLinks,
   onEditQuickLinks,
+  isEditing = false,
+  onUpdateLayout,
+  onOpenWorkflow,
   baseStats,
   baseStatsLoading,
 }: UnifiedDashboardProps) {
@@ -81,6 +104,21 @@ export function UnifiedDashboard({
 
   const [activeUsersCount, setActiveUsersCount] = useState<number>(0)
   const [overdueFollowups, setOverdueFollowups] = useState<number>(0)
+
+  const [myWorkItems, setMyWorkItems] = useState<MyWorkItem[]>([])
+  const [myWorkLoading, setMyWorkLoading] = useState(false)
+  const [busyTaskId, setBusyTaskId] = useState('')
+
+  const [pulse, setPulse] = useState<PulseResponse | null>(null)
+  const [pulseLoading, setPulseLoading] = useState(false)
+
+  const [portalBookmarks, setPortalBookmarks] = useState<
+    Array<{ id: string; title: string; url: string; domain?: string; collection?: string }>
+  >([])
+  const [portalsLoading, setPortalsLoading] = useState(false)
+
+  const [dragWidgetId, setDragWidgetId] = useState<DashboardWidgetId | null>(null)
+  const [dropTargetId, setDropTargetId] = useState<DashboardWidgetId | null>(null)
 
   const loadTransactions = useCallback(async () => {
     if (!user || (!isManager && !can('transactions', 'read'))) {
@@ -214,6 +252,75 @@ export function UnifiedDashboard({
         .catch(() => {})
     }
   }, [isManager, layout.kpis, needsWidget, can, isActingAsAssistant, principal?.id])
+
+  // Load My Tasks (from Projects) when widget is shown
+  const refreshMyWork = useCallback(async () => {
+    if (!needsWidget('my_project_tasks')) return
+    setMyWorkLoading(true)
+    try {
+      setMyWorkItems(await loadMyWork())
+    } catch {
+      // Quiet fallback
+    } finally {
+      setMyWorkLoading(false)
+    }
+  }, [needsWidget])
+
+  useEffect(() => {
+    void refreshMyWork()
+  }, [refreshMyWork])
+
+  // Load Team Pulse (Latest Project Updates) when widget is shown
+  useEffect(() => {
+    if (!needsWidget('team_pulse')) return
+    let cancelled = false
+    setPulseLoading(true)
+    void loadPulse()
+      .then((res) => {
+        if (!cancelled) setPulse(res)
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setPulseLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [needsWidget])
+
+  // Load personal/pinned bookmarks for Daily Portals widget
+  useEffect(() => {
+    if (!needsWidget('daily_portals')) return
+    let cancelled = false
+    setPortalsLoading(true)
+    fetch('/api/bookmarks?scope=personal&limit=12', { credentials: 'include' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((json) => {
+        if (cancelled || !json?.success) return
+        const rows = Array.isArray(json.data?.bookmarks) ? json.data.bookmarks : []
+        setPortalBookmarks(rows)
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setPortalsLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [needsWidget])
+
+  const handleQuickTaskStatus = async (item: MyWorkItem, nextStatus: TaskStatus) => {
+    setBusyTaskId(item.task.id)
+    try {
+      await saveTask(item.projectId, { ...item.task, status: nextStatus }, item.task)
+      toast.success(`Updated "${item.task.title}" to ${STATUS_LABELS[nextStatus]}`)
+      await refreshMyWork()
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setBusyTaskId('')
+    }
+  }
 
   // Scoped deals (managers see brokerage; agents see own/shared; assistant sees principal)
   const scopedTxs = useMemo(() => {
@@ -423,6 +530,17 @@ export function UnifiedDashboard({
             onRetry={() => void loadTransactions()}
           />
         )
+      case 'my_project_tasks':
+        return (
+          <MyProjectTasksWidget
+            items={myWorkItems}
+            loading={myWorkLoading}
+            busyTaskId={busyTaskId}
+            onStatusChange={(item, status) => void handleQuickTaskStatus(item, status)}
+          />
+        )
+      case 'team_pulse':
+        return <TeamPulseWidget pulse={pulse} loading={pulseLoading} />
       case 'upcoming_closings':
         return <UpcomingClosingsWidget deals={closingSoonDeals} loading={txLoading} />
       case 'pipeline_stages':
@@ -437,6 +555,21 @@ export function UnifiedDashboard({
             projects={projects}
             pendingApprovals={navCounts.approvals}
             loading={projectsLoading}
+          />
+        )
+      case 'guided_workflows':
+        return (
+          <GuidedWorkflowsWidget
+            userRole={user?.role}
+            onSelectWorkflow={(wfId) => onOpenWorkflow?.(wfId)}
+          />
+        )
+      case 'daily_portals':
+        return (
+          <DailyPortalsWidget
+            bookmarks={portalBookmarks}
+            quickLinks={visibleQuickLinks}
+            loading={portalsLoading}
           />
         )
       case 'network_activity':
@@ -475,16 +608,110 @@ export function UnifiedDashboard({
     )
   }
 
+  const handleCanvasToggleSpan = (id: DashboardWidgetId) => {
+    if (!onUpdateLayout) return
+    onUpdateLayout({
+      ...layout,
+      widgets: layout.widgets.map((w) =>
+        w.id === id ? { ...w, span: w.span === 'half' ? 'full' : 'half' } : w,
+      ),
+    })
+  }
+
+  const handleCanvasHide = (id: DashboardWidgetId) => {
+    if (!onUpdateLayout) return
+    onUpdateLayout({
+      ...layout,
+      widgets: layout.widgets.map((w) => (w.id === id ? { ...w, visible: false } : w)),
+    })
+  }
+
+  const handleCanvasDrop = (targetId: DashboardWidgetId) => {
+    if (!onUpdateLayout || !dragWidgetId || dragWidgetId === targetId) {
+      setDragWidgetId(null)
+      setDropTargetId(null)
+      return
+    }
+    onUpdateLayout({
+      ...layout,
+      widgets: moveWidgetToTarget(layout.widgets, dragWidgetId, targetId),
+    })
+    setDragWidgetId(null)
+    setDropTargetId(null)
+  }
+
   return (
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-stretch">
-      {visibleWidgets.map((widget) => (
-        <div
-          key={widget.id}
-          className={clsx('min-w-0', widget.span === 'full' ? 'lg:col-span-2' : 'lg:col-span-1')}
-        >
-          {renderWidget(widget.id)}
-        </div>
-      ))}
+      {visibleWidgets.map((widget) => {
+        const meta = DASHBOARD_WIDGET_CATALOG.find((m) => m.id === widget.id)
+        const isBeingDragged = dragWidgetId === widget.id
+        const isDropHere = dropTargetId === widget.id && dragWidgetId !== widget.id
+        return (
+          <div
+            key={widget.id}
+            draggable={isEditing}
+            onDragStart={() => {
+              if (isEditing) setDragWidgetId(widget.id)
+            }}
+            onDragOver={(e) => {
+              if (!isEditing) return
+              e.preventDefault()
+              if (dropTargetId !== widget.id) setDropTargetId(widget.id)
+            }}
+            onDragLeave={() => {
+              if (dropTargetId === widget.id) setDropTargetId(null)
+            }}
+            onDrop={(e) => {
+              if (!isEditing) return
+              e.preventDefault()
+              handleCanvasDrop(widget.id)
+            }}
+            onDragEnd={() => {
+              setDragWidgetId(null)
+              setDropTargetId(null)
+            }}
+            className={clsx(
+              'min-w-0 transition-all',
+              widget.span === 'full' ? 'lg:col-span-2' : 'lg:col-span-1',
+              isEditing && 'rounded-ws-lg ring-1 ring-dashed ring-ws-border-input bg-ws-subtle/40 p-2',
+              isBeingDragged && 'opacity-50',
+              isDropHere && 'ring-2 ring-solid ring-ws-primary bg-sky-50/40',
+            )}
+          >
+            {isEditing && meta && (
+              <div className="mb-2 flex items-center justify-between gap-2 rounded-ws-sm bg-ws-surface border border-ws-border px-2.5 py-1.5 text-xs">
+                <div className="flex items-center gap-1.5 font-semibold text-ws-ink-strong cursor-grab active:cursor-grabbing">
+                  <Icons.GripVertical size={14} className="text-ws-ink-muted" />
+                  <span>{meta.title}</span>
+                </div>
+                <div className="flex items-center gap-1">
+                  {meta.allowHalf && (
+                    <button
+                      type="button"
+                      onClick={() => handleCanvasToggleSpan(widget.id)}
+                      className="rounded-ws-xs border border-ws-border bg-ws-subtle px-2 py-0.5 text-[11px] font-semibold text-ws-ink-secondary hover:bg-ws-hover cursor-pointer"
+                    >
+                      {widget.span === 'half' ? 'Half · Make Full' : 'Full · Make Half'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleCanvasHide(widget.id)}
+                    aria-label={`Hide ${meta.title}`}
+                    title={`Hide ${meta.title}`}
+                    className="rounded-ws-xs border border-ws-border p-1 text-ws-ink-muted hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
+                  >
+                    <Icons.X size={13} />
+                  </button>
+                </div>
+              </div>
+            )}
+            <div className={clsx(isEditing && 'pointer-events-none select-none opacity-90')}>
+              {renderWidget(widget.id)}
+            </div>
+          </div>
+        )
+      })}
     </div>
   )
 }

@@ -2,6 +2,7 @@ import { useCallback, useEffect } from 'react'
 import clsx from 'clsx'
 import { Sidebar } from './Sidebar'
 import { Header } from './Header'
+import { QuickGuideDrawer } from './QuickGuideDrawer'
 import { ImpersonationBanner } from '@/components/ImpersonationBanner'
 import { PrimeViewPanel } from '@/components/prime-view'
 import { useAuth } from '@/context/AuthContext'
@@ -64,6 +65,9 @@ export function Layout({ children, title }: LayoutProps) {
           </main>
         </div>
       </div>
+
+      {/* ── Contextual Quick Guide Drawer ────────────────────────────── */}
+      {user && <QuickGuideDrawer />}
 
       {/* ── Prime View Panel ─────────────────────────────────────────── */}
       {user && (

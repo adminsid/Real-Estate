@@ -1,9 +1,11 @@
 import { useMemo, useState } from 'react'
 import { Link, Navigate, useParams } from 'react-router-dom'
 import * as Icons from 'lucide-react'
-import { ArrowRight, ExternalLink, LayoutGrid, Lock, Pin, Search, X } from 'lucide-react'
+import { ArrowRight, BookOpen, Compass, ExternalLink, LayoutGrid, Lock, Pin, Search, X } from 'lucide-react'
 import clsx from 'clsx'
 import { Layout } from '@/components/layout/Layout'
+import { openQuickGuide } from '@/components/layout/QuickGuideDrawer'
+import { CATEGORY_WORKFLOWS, getAppGuide } from '@/domain/app-guides'
 import { useAllowedApps } from '@/hooks/useAllowedApps'
 import { useDashboardPreferences } from '@/hooks/useDashboardPreferences'
 import { WORKSPACE_CATEGORIES, WORKSPACE_CATEGORY_MAP } from '@/utils/constants/navigation'
@@ -37,6 +39,13 @@ export function CategoryHubPage({ forcedCategoryId }: { forcedCategoryId?: strin
     const present = new Set(apps.map((a) => a.category))
     return WORKSPACE_CATEGORIES.filter((c) => present.has(c.id))
   }, [apps])
+
+  const allowedIdSet = useMemo(() => new Set(apps.map((a) => a.id)), [apps])
+  const workflow = category ? CATEGORY_WORKFLOWS[category.id] : undefined
+  const visibleWorkflowSteps = useMemo(
+    () => (workflow ? workflow.steps.filter((s) => allowedIdSet.has(s.appId)) : []),
+    [workflow, allowedIdSet],
+  )
 
   if (!category) {
     return <Navigate to="/apps" replace />
@@ -101,7 +110,22 @@ export function CategoryHubPage({ forcedCategoryId }: { forcedCategoryId?: strin
         </div>
 
         <div className="flex items-center justify-between border-t border-ws-border-subtle pt-3 text-xs">
-          <span className="text-[11px] font-medium text-ws-ink-subtle">{category.label}</span>
+          {getAppGuide(app.id) ? (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.preventDefault()
+                e.stopPropagation()
+                openQuickGuide(app.id)
+              }}
+              className="inline-flex items-center gap-1 rounded-ws-sm px-2 py-1 text-[11px] font-semibold text-ws-ink-secondary hover:bg-ws-subtle hover:text-ws-link transition-colors cursor-pointer"
+              title={`Open ${app.name} quick guide`}
+            >
+              <BookOpen className="h-3 w-3" /> Quick guide
+            </button>
+          ) : (
+            <span className="text-[11px] font-medium text-ws-ink-subtle">{category.label}</span>
+          )}
           {!isComingSoon && (
             <span className="inline-flex items-center gap-1 font-semibold text-ws-link group-hover:underline">
               {app.externalUrl ? 'Launch' : 'Open'}
@@ -196,6 +220,62 @@ export function CategoryHubPage({ forcedCategoryId }: { forcedCategoryId?: strin
             </Link>
           ))}
         </div>
+
+        {/* Category Workflow Strip — How tools in this category connect */}
+        {workflow && visibleWorkflowSteps.length > 0 && (
+          <section
+            aria-label={workflow.headline}
+            className="rounded-ws-lg border border-ws-border bg-ws-surface p-4 shadow-2xs"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="flex items-start gap-2.5">
+                <div
+                  className="mt-0.5 flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-ws-sm"
+                  style={{ backgroundColor: `${category.color}18` }}
+                >
+                  <Compass className="h-4 w-4" style={{ color: category.color }} />
+                </div>
+                <div>
+                  <h3 className="text-xs font-bold text-ws-ink-strong">{workflow.headline}</h3>
+                  <p className="mt-0.5 text-xs text-ws-ink-muted">{workflow.summary}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => openQuickGuide(visibleWorkflowSteps[0].appId)}
+                className="inline-flex items-center gap-1 rounded-ws-sm border border-ws-border bg-ws-subtle px-2.5 py-1.5 text-[11.5px] font-semibold text-ws-link hover:bg-ws-hover transition-colors cursor-pointer"
+              >
+                <BookOpen className="h-3.5 w-3.5" /> Open workflow guide
+              </button>
+            </div>
+
+            <div className="mt-3.5 flex flex-wrap items-stretch gap-2">
+              {visibleWorkflowSteps.map((step, idx) => (
+                <div key={step.appId} className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => openQuickGuide(step.appId)}
+                    className="flex items-center gap-2 rounded-ws-md border border-ws-border bg-ws-subtle px-3 py-2 text-left hover:border-ws-primary/50 hover:bg-ws-surface transition-colors cursor-pointer"
+                  >
+                    <span
+                      className="flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full text-[11px] font-bold text-white"
+                      style={{ backgroundColor: category.color }}
+                    >
+                      {idx + 1}
+                    </span>
+                    <div>
+                      <p className="text-xs font-bold text-ws-ink-strong leading-tight">{step.label}</p>
+                      <p className="text-[11px] text-ws-ink-muted leading-tight mt-0.5">{step.note}</p>
+                    </div>
+                  </button>
+                  {idx < visibleWorkflowSteps.length - 1 && (
+                    <ArrowRight className="h-3.5 w-3.5 text-ws-ink-muted flex-shrink-0 hidden sm:block" />
+                  )}
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
 
         {/* Standardized App Grid */}
         {categoryApps.length === 0 ? (

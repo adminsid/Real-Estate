@@ -20,7 +20,7 @@ Single-context layout rooted at [`CONTEXT.md`](CONTEXT.md) and [`docs/adr/`](doc
 - **Sub-Workers**:
   - `re-crm` (`workers/crm`): Private CRM service binding (`env.CRM`).
   - `re-transactions` (`workers/transactions`): Private Transactions service binding (`env.TRANSACTIONS`).
-  - `prime-america-auth` (`workers/auth`): Central Better-Auth identity service (`auth.primeamericarealestate.com`).
+  - `prime-america-auth` (`workers/auth`): Private Better-Auth identity service binding (`env.AUTH`, no public hostname).
 - **Database**: Cloudflare D1 SQLite (`re-workspace-db`).
 - **Standardized MLS Statuses**: RESO Data Dictionary 2.0 (`StandardStatus`).
 

@@ -113,8 +113,8 @@ export const APP_MODULES: AppModule[] = [
   // — Deals & Operations ————————————————————————————————
   {
     id: 'operations-projects',
-    name: 'Operations',
-    description: 'Coordinate signed-agreement projects, tasks, approvals, and project timelines',
+    name: 'Projects',
+    description: 'Track active listing projects, assign tasks, review approvals, and share progress updates',
     icon: 'BriefcaseBusiness',
     path: '/operations',
     status: 'active',

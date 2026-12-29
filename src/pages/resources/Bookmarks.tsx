@@ -868,6 +868,22 @@ export function BookmarksPage() {
                     ? 'Add your daily links, import a Chrome bookmarks folder or raw URL list, or browse the pre-loaded Brokerage Library and star your favorites.'
                     : 'Try clearing search terms, switching tabs, or selecting All Collections.'}
                 </p>
+                {scopeTab === 'personal' && !debouncedQ && collection === 'all' && !tagFilter && (
+                  <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                    {[
+                      'Pin top portals to Dashboard',
+                      'Import Chrome bookmarks or URL lists',
+                      '100+ real estate portals ready in Brokerage Library',
+                    ].map((tip) => (
+                      <span
+                        key={tip}
+                        className="inline-flex items-center gap-1 rounded-full border border-ws-border bg-ws-subtle px-2.5 py-1 text-[11px] font-medium text-ws-ink-secondary"
+                      >
+                        {tip}
+                      </span>
+                    ))}
+                  </div>
+                )}
                 <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
                   <button
                     type="button"

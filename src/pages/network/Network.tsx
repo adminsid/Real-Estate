@@ -6,6 +6,7 @@ import {
   Printer, Eye, Users, Copy, LayoutGrid, List, Award, ExternalLink, ArrowRight
 } from 'lucide-react'
 
+import { EmptyState } from '@/components/common/EmptyState'
 import { Layout } from '@/components/layout/Layout'
 import { confirmAction, toast } from '@/lib/feedback'
 import { NewConnectionModal } from '@/components/network/NewConnectionModal'
@@ -1051,21 +1052,44 @@ export function NetworkPage() {
               </div>
             )
           ) : filtered.length === 0 ? (
-            <div className="text-center py-16 bg-ws-surface rounded-ws-lg border border-ws-border shadow-2xs">
-              <Network className="h-12 w-12 mx-auto mb-3 text-ws-ink-muted opacity-30" />
-              <h3 className="text-base font-bold text-ws-ink-strong">No connections match your search</h3>
-              <p className="text-sm text-ws-ink-muted mt-1 max-w-sm mx-auto">
-                Add B2B contacts, attorneys, title agents, lenders, and inspectors to grow your ecosystem.
-              </p>
-              <button
-                type="button"
-                onClick={() => setIsModalOpen(true)}
-                className="mt-5 inline-flex items-center gap-2 px-4 py-2 rounded-ws-md bg-ws-primary text-ws-primary-foreground text-sm font-semibold hover:bg-ws-primary-hover transition-colors cursor-pointer"
-              >
-                <UserPlus className="h-4 w-4" />
-                Add Connection
-              </button>
-            </div>
+            query.trim() || typeFilter !== 'all' ? (
+              <EmptyState
+                icon={Search}
+                tone="filtered"
+                title="No partners match your search"
+                description="Clear your search or category filter to see more professionals."
+                ctaLabel="Clear filters"
+                onCTA={() => {
+                  setQuery('')
+                  setTypeFilter('all')
+                }}
+                secondaryCtaLabel="Add Connection"
+                onSecondaryCTA={() => setIsModalOpen(true)}
+              />
+            ) : (
+              <EmptyState
+                icon={Network}
+                title={
+                  tab === 'directory'
+                    ? 'Build your personal partner network'
+                    : 'No brokerage partners added yet'
+                }
+                description="Keep trusted attorneys, lenders, title agents, and inspectors ready for instant client introductions."
+                highlights={[
+                  'One-click client referral cards',
+                  'Shared company portals & ratings',
+                  'Private or brokerage-wide access',
+                ]}
+                ctaLabel="Add your first partner"
+                onCTA={() => setIsModalOpen(true)}
+                secondaryCtaLabel={
+                  tab === 'directory' ? 'Browse Brokerage Network' : undefined
+                }
+                onSecondaryCTA={
+                  tab === 'directory' ? () => setTab('brokerage') : undefined
+                }
+              />
+            )
           ) : layoutMode === 'list' ? (
             <div className="rounded-ws-lg border border-ws-border bg-ws-surface overflow-hidden shadow-2xs">
               <div className="overflow-x-auto">

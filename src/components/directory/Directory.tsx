@@ -1365,8 +1365,52 @@ export function Directory({
               {!cards.length && !loading && (
                 <div className="ab-empty">
                   <FolderOpen />
-                  <h3>No contacts in this view</h3>
-                  <p>Try another search, filter or address book.</p>
+                  {q || view !== 'all' || fieldFilterCount > 0 ? (
+                    <>
+                      <h3>No contacts match your filters</h3>
+                      <p>Try clearing your search or filters to see all contacts in this book.</p>
+                      <div className="ab-row" style={{ justifyContent: 'center', marginTop: 12 }}>
+                        <button
+                          type="button"
+                          className="ab-primary"
+                          onClick={() => {
+                            setQ('')
+                            setView('all')
+                            clearFieldFilters()
+                          }}
+                        >
+                          Clear filters
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <h3>
+                        {book === 'private'
+                          ? 'Your personal address book is empty'
+                          : 'No contacts in this address book yet'}
+                      </h3>
+                      <p>
+                        Add your first contact or import a CSV / vCard file from your phone or Google
+                        Contacts to get started quickly.
+                      </p>
+                      {actor.write && (
+                        <div className="ab-row" style={{ justifyContent: 'center', marginTop: 12 }}>
+                          <button type="button" className="ab-primary" onClick={() => show('create')}>
+                            <Plus size={15} /> Add first contact
+                          </button>
+                          <button type="button" onClick={() => show('import')}>
+                            <Upload size={15} /> Import CSV / vCard
+                          </button>
+                          {book === 'private' && (
+                            <button type="button" onClick={() => setBook('business')}>
+                              View Brokerage book
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </>
+                  )}
                 </div>
               )}
             </div>

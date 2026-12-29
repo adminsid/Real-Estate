@@ -1,11 +1,15 @@
 export type DashboardWidgetId =
   | 'kpi_strip'
   | 'needs_attention'
+  | 'my_project_tasks'
+  | 'team_pulse'
   | 'upcoming_closings'
   | 'pipeline_stages'
   | 'crm_followups'
   | 'active_listings'
   | 'operations_projects'
+  | 'guided_workflows'
+  | 'daily_portals'
   | 'network_activity'
   | 'pinned_apps'
   | 'workflow_guide'
@@ -66,6 +70,22 @@ export const DASHBOARD_WIDGET_CATALOG: DashboardWidgetMeta[] = [
     allowHalf: true,
   },
   {
+    id: 'my_project_tasks',
+    title: 'My Tasks',
+    description: 'Your open Project tasks grouped by urgency with 1-click inline status updates.',
+    defaultSpan: 'half',
+    allowHalf: true,
+    requiredModule: 'operations',
+  },
+  {
+    id: 'team_pulse',
+    title: 'Latest Project Updates',
+    description: 'Live status check-ins (On track, Needs attention, Behind) across active projects.',
+    defaultSpan: 'half',
+    allowHalf: true,
+    requiredModule: 'operations',
+  },
+  {
     id: 'upcoming_closings',
     title: 'Upcoming Closings (14 Days)',
     description: 'Chronological list of deals closing within the next two weeks.',
@@ -99,11 +119,25 @@ export const DASHBOARD_WIDGET_CATALOG: DashboardWidgetMeta[] = [
   },
   {
     id: 'operations_projects',
-    title: 'Operations & Approvals',
-    description: 'Active brokerage projects and deliverables waiting on review.',
+    title: 'Projects & Approvals',
+    description: 'Active listing projects and items waiting on broker review.',
     defaultSpan: 'half',
     allowHalf: true,
     requiredModule: 'operations',
+  },
+  {
+    id: 'guided_workflows',
+    title: 'Real Estate Workflows',
+    description: 'Step-by-step launchers for listing launches, buyer intake, open houses, and closings.',
+    defaultSpan: 'full',
+    allowHalf: true,
+  },
+  {
+    id: 'daily_portals',
+    title: 'Bookmarks & Daily Portals',
+    description: 'Fast searchable launcher for OneKey MLS, TransactionDesk, ACRIS, and personal bookmarks.',
+    defaultSpan: 'half',
+    allowHalf: true,
   },
   {
     id: 'network_activity',
@@ -314,3 +348,118 @@ export function reorderWidgets(
   next.splice(target, 0, moved)
   return next
 }
+
+export function moveWidgetToTarget(
+  widgets: DashboardWidgetConfig[],
+  sourceId: DashboardWidgetId,
+  targetId: DashboardWidgetId,
+): DashboardWidgetConfig[] {
+  if (sourceId === targetId) return widgets
+  const fromIndex = widgets.findIndex((w) => w.id === sourceId)
+  const toIndex = widgets.findIndex((w) => w.id === targetId)
+  if (fromIndex === -1 || toIndex === -1) return widgets
+  const next = [...widgets]
+  const [moved] = next.splice(fromIndex, 1)
+  next.splice(toIndex, 0, moved)
+  return next
+}
+
+export interface DashboardPreset {
+  id: 'daily_agent' | 'listing_marketing' | 'broker_oversight' | 'minimal'
+  name: string
+  description: string
+  roles?: string[]
+  build: () => DashboardLayoutPreferences
+}
+
+function buildPresetLayout(
+  kpis: DashboardKpiId[],
+  visibleIds: DashboardWidgetId[],
+  spans: Partial<Record<DashboardWidgetId, WidgetSpan>> = {},
+): DashboardLayoutPreferences {
+  const visibleSet = new Set(visibleIds)
+  const orderedIds: DashboardWidgetId[] = [
+    ...visibleIds,
+    ...DASHBOARD_WIDGET_CATALOG.map((w) => w.id).filter((id) => !visibleSet.has(id)),
+  ]
+  return {
+    kpis,
+    widgets: orderedIds.map((id) => {
+      const meta = DASHBOARD_WIDGET_CATALOG.find((w) => w.id === id)!
+      const requestedSpan = spans[id] || meta.defaultSpan
+      return {
+        id,
+        visible: visibleSet.has(id),
+        span: meta.allowHalf ? requestedSpan : 'full',
+      }
+    }),
+  }
+}
+
+export const DASHBOARD_PRESETS: DashboardPreset[] = [
+  {
+    id: 'daily_agent',
+    name: 'Daily Agent',
+    description: 'Tasks, CRM follow-ups, closings, and active listings',
+    build: () =>
+      buildPresetLayout(
+        ['active_listings', 'crm_contacts', 'active_deals', 'projected_commission'],
+        [
+          'kpi_strip',
+          'my_project_tasks',
+          'crm_followups',
+          'upcoming_closings',
+          'active_listings',
+          'daily_portals',
+          'pinned_apps',
+        ],
+      ),
+  },
+  {
+    id: 'listing_marketing',
+    name: 'Listing & Marketing',
+    description: 'Active inventory, projects, workflows, and daily portals',
+    build: () =>
+      buildPresetLayout(
+        ['active_listings', 'active_deals', 'crm_contacts', 'network_contacts'],
+        [
+          'kpi_strip',
+          'guided_workflows',
+          'active_listings',
+          'operations_projects',
+          'daily_portals',
+          'network_activity',
+          'pinned_apps',
+        ],
+      ),
+  },
+  {
+    id: 'broker_oversight',
+    name: 'Broker Oversight',
+    description: 'Attention queue, team pulse, approvals, and full pipeline',
+    roles: ['admin', 'broker'],
+    build: () =>
+      buildPresetLayout(
+        ['active_deals', 'under_contract', 'closing_soon', 'projected_commission'],
+        [
+          'kpi_strip',
+          'needs_attention',
+          'team_pulse',
+          'operations_projects',
+          'upcoming_closings',
+          'pipeline_stages',
+          'active_listings',
+        ],
+      ),
+  },
+  {
+    id: 'minimal',
+    name: 'Clean & Minimal',
+    description: 'Just headline KPIs, urgent tasks, and quick tools',
+    build: () =>
+      buildPresetLayout(
+        ['active_deals', 'closing_soon', 'active_listings', 'crm_contacts'],
+        ['kpi_strip', 'needs_attention', 'my_project_tasks', 'pinned_apps'],
+      ),
+  },
+]

@@ -1,13 +1,18 @@
 import { ClientAccessSettings } from './ClientAccessSettings'
 import { WorkspaceDateTimeSettings } from './WorkspaceDateTimeSettings'
+import { openQuickGuide } from '@/components/layout/QuickGuideDrawer'
+import {
+  resetUserOnboardingFromSettings,
+  resetUserTipsFromSettings,
+} from '@/hooks/useUserOnboarding'
 import { ProtocolsSettings } from './ProtocolsSettings'
 import { UserAvatar } from '@/components/common/UserAvatar'
 import { NotificationPreferences } from '@/components/feedback/NotificationPreferences'
 import { PilotFeedback } from '@/components/feedback/PilotFeedback'
-import { useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { OfflineNotesPage } from '@/pages/offline/OfflineNotes'
 import { useState, useEffect, useCallback } from 'react'
-import { Settings, Palette, User2, Shield, Download, Trash2, CheckCircle2, Globe, Key, Loader2, Navigation, Plus, Pencil, X, GripVertical, Eye, RotateCcw, WifiOff, Clock as ClockIcon, Wand2 } from 'lucide-react'
+import { Settings, Palette, User2, Shield, Download, Trash2, CheckCircle2, Globe, Key, Loader2, Navigation, Plus, Pencil, X, GripVertical, Eye, RotateCcw, WifiOff, Clock as ClockIcon, Wand2, Sparkles, RefreshCw } from 'lucide-react'
 import { Layout } from '@/components/layout/Layout'
 import { useAuth } from '@/context/AuthContext'
 import { confirmAction, toast } from '@/lib/feedback'
@@ -53,6 +58,37 @@ export function SettingsPage() {
     return { enabled: true, timezone: 'America/New_York', unit: 'F' }
   })
   const [ccSaved, setCcSaved] = useState(false)
+  const [onboardingBusy, setOnboardingBusy] = useState<'checklist' | 'tips' | null>(null)
+  const [onboardingResetDone, setOnboardingResetDone] = useState(false)
+
+  const handleRestartGettingStarted = async () => {
+    setOnboardingBusy('checklist')
+    try {
+      const ok = await resetUserOnboardingFromSettings()
+      if (ok) {
+        setOnboardingResetDone(true)
+        toast.success('Getting Started checklist is back on your Dashboard.')
+      } else {
+        toast.error('Could not reset Getting Started. Please try again.')
+      }
+    } finally {
+      setOnboardingBusy(null)
+    }
+  }
+
+  const handleResetTips = async () => {
+    setOnboardingBusy('tips')
+    try {
+      const ok = await resetUserTipsFromSettings()
+      if (ok) {
+        toast.success('In-app feature tips have been restored.')
+      } else {
+        toast.error('Could not reset tips. Please try again.')
+      }
+    } finally {
+      setOnboardingBusy(null)
+    }
+  }
   const saveCcPrefs = () => {
     saveHeaderPrefs(ccPrefs)
     setCcSaved(true)
@@ -825,6 +861,85 @@ export function SettingsPage() {
                     {ccSaved ? 'Saved!' : 'Save Preferences'}
                   </button>
                   <p className="text-xs text-ws-ink-muted">Changes apply immediately after saving</p>
+                </div>
+              </div>
+
+              {/* Onboarding & In-App Guides */}
+              <div className="rounded-ws-lg border border-ws-border bg-ws-surface p-6 shadow-2xs">
+                <div className="flex items-center gap-3 mb-4">
+                  <div className="h-9 w-9 rounded-xl bg-sky-50 flex items-center justify-center">
+                    <Sparkles className="h-5 w-5 text-ws-primary" />
+                  </div>
+                  <div>
+                    <h3 className="font-bold text-ws-ink-strong">Onboarding &amp; Quick Guides</h3>
+                    <p className="text-xs text-ws-ink-muted">
+                      Restart your Getting Started checklist, bring back dismissed in-app tips, or browse tool guides.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-ws-md border border-ws-border-subtle bg-ws-subtle p-3.5">
+                    <div>
+                      <p className="text-sm font-semibold text-ws-ink-strong">Getting Started Checklist</p>
+                      <p className="text-xs text-ws-ink-muted mt-0.5">
+                        Re-show the role-specific Getting Started card on your Dashboard and clear manual check-offs.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {onboardingResetDone && (
+                        <Link
+                          to="/"
+                          className="inline-flex items-center gap-1 rounded-ws-sm px-3 py-2 text-xs font-semibold text-ws-link hover:underline"
+                        >
+                          Open Dashboard
+                        </Link>
+                      )}
+                      <button
+                        type="button"
+                        disabled={onboardingBusy !== null}
+                        onClick={() => void handleRestartGettingStarted()}
+                        className="inline-flex items-center gap-1.5 rounded-ws-sm border border-ws-border bg-ws-surface px-3.5 py-2 text-xs font-semibold text-ws-ink-strong hover:bg-ws-hover transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        <RefreshCw className={`h-3.5 w-3.5 ${onboardingBusy === 'checklist' ? 'animate-spin' : ''}`} />
+                        {onboardingBusy === 'checklist' ? 'Restarting…' : 'Restart Getting Started'}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-ws-md border border-ws-border-subtle bg-ws-subtle p-3.5">
+                    <div>
+                      <p className="text-sm font-semibold text-ws-ink-strong">In-App Feature Tips</p>
+                      <p className="text-xs text-ws-ink-muted mt-0.5">
+                        Restore any &ldquo;Got it&rdquo; welcome banners across Projects and other workspace modules.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={onboardingBusy !== null}
+                      onClick={() => void handleResetTips()}
+                      className="inline-flex items-center gap-1.5 rounded-ws-sm border border-ws-border bg-ws-surface px-3.5 py-2 text-xs font-semibold text-ws-ink-strong hover:bg-ws-hover transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 ${onboardingBusy === 'tips' ? 'animate-spin' : ''}`} />
+                      {onboardingBusy === 'tips' ? 'Resetting…' : 'Show Tips Again'}
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-ws-md border border-ws-border-subtle bg-ws-subtle p-3.5">
+                    <div>
+                      <p className="text-sm font-semibold text-ws-ink-strong">Workspace Quick Guides</p>
+                      <p className="text-xs text-ws-ink-muted mt-0.5">
+                        Open step-by-step plain-English guides for every tool (also available anytime via the ? icon in the top bar).
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => openQuickGuide()}
+                      className="inline-flex items-center gap-1.5 rounded-ws-sm bg-ws-primary px-3.5 py-2 text-xs font-semibold text-white hover:bg-ws-primary-hover transition-colors cursor-pointer"
+                    >
+                      Browse App Guides
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>
