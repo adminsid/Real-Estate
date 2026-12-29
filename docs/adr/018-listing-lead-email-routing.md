@@ -1,0 +1,7 @@
+# Listing lead email routing is independent of CRM ownership
+
+Brokerage management chooses one email destination mode for each tenant-scoped Listing: the brokerage inbox, the active listing agent's Workspace email, or up to ten explicit recipient addresses. Prime America's default is Info@PrimeAmericaNY.com. Other tenants use their own active brokerage manager's address. A listing agent who becomes unavailable falls back to the brokerage inbox. Email routing does not transfer CRM ownership or change shared-link attribution, and it is independent of personal notification preferences.
+
+Each public listing inquiry commits its intake and one email job per recipient in the same D1 batch. The saved destination and inquiry snapshot remain fixed for that submission; subsequent routing changes apply to new inquiries. Email jobs are delivered independently of CRM success, use deployment configuration for Workspace links, escape submitted content in HTML, and set Reply-To to the prospect. Generic agent lead emails are replaced by the routed email; in-app notifications and brokerage review alerts remain.
+
+The existing five-minute cron retries failed recipients with ten-minute leases, up to five attempts. Successful recipients are not resent on ordinary retries. A process interruption after provider acceptance and before the D1 update can still produce a duplicate. Failed jobs remain recorded in listing_lead_email_jobs for operational review. Migration 065 must be applied before deploying the Worker. No historical leads are emailed retroactively.

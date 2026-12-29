@@ -30,6 +30,7 @@ interface AuthContextValue {
   signup: (data: SignupData) => Promise<{ message: string }>
   logout: () => Promise<void>
   stopImpersonating: () => Promise<void>
+  updateDateTimeFormats: (formats: Required<Pick<WorkspaceBranding, 'dateFormat' | 'timeFormat'>>) => Promise<void>
   updateBranding: (b: Partial<WorkspaceBranding>) => Promise<void>
   refreshUser: () => Promise<void>
   updateProfile: (
@@ -58,6 +59,7 @@ function normalizeUser(raw: any): User {
 
   return {
     id: raw.id,
+    directoryEnabled: raw.directoryEnabled === true,
     email: raw.email,
     name: raw.name,
     role: raw.role,
@@ -85,6 +87,8 @@ function mapTenantToBranding(tenant: any): WorkspaceBranding {
     tagline: tenant.tagline ?? 'Your Real Estate Command Center',
     websiteUrl: tenant.website_url ?? 'https://primeamericany.com',
     dashboardSettings: tenant.dashboard_settings ?? undefined,
+    dateFormat: tenant.date_format ?? undefined,
+    timeFormat: tenant.time_format ?? undefined,
     companyLicenseNumber: tenant.company_license_number ?? undefined,
     companyLicenseHolderName: tenant.company_license_holder_name ?? undefined,
     companyLicenseType: tenant.company_license_type ?? undefined,
@@ -266,6 +270,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await refreshUser()
   }, [refreshUser])
 
+  const updateDateTimeFormats = useCallback(async (formats: Required<Pick<WorkspaceBranding, 'dateFormat' | 'timeFormat'>>) => {
+    await apiFetch('/api/tenant/date-time-formats', {
+      method: 'PUT',
+      body: JSON.stringify(formats),
+    })
+    setBranding(previous => {
+      const next = { ...previous, ...formats }
+      try { localStorage.setItem('workspace_branding', JSON.stringify(next)) } catch { /* storage unavailable */ }
+      return next
+    })
+  }, [])
+
   const updateBranding = useCallback(async (partial: Partial<WorkspaceBranding>) => {
     setBranding((prev) => {
       const nextObj = { ...prev, ...partial }
@@ -326,6 +342,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         logout,
         stopImpersonating,
         updateBranding,
+        updateDateTimeFormats,
         updateProfile,
         refreshUser,
       }}

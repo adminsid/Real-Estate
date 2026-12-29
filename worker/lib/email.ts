@@ -21,6 +21,15 @@ const FROM = {
   name: 'Prime America Real Estate',
 }
 
+// Prime America Brand & Demand Creation Guide v1 (2026-10-02).
+export const EMAIL_BRAND = {
+  primary: '#2A3F54',
+  gold: '#B99306',
+  white: '#FFFFFF',
+  ivory: '#F7F4ED',
+  text: '#39352A',
+}
+
 /** Email destinations come from deployment configuration, never a request Host header. */
 export function workspaceEmailUrl(baseUrl: string, path: string): string {
   let url: URL
@@ -40,14 +49,15 @@ function baseHtml(title: string, body: string): string {
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>${title}</title>
   <style>
-    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #F7F6F2; color: #28251D; }
-    .wrap { max-width: 560px; margin: 40px auto; background: #fff; border-radius: 16px; overflow: hidden; border: 1px solid #E8E6E1; }
-    .header { background: #01696F; padding: 32px 36px; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: ${EMAIL_BRAND.ivory}; color: ${EMAIL_BRAND.text}; }
+    .wrap { max-width: 560px; margin: 40px auto; background: ${EMAIL_BRAND.white}; border-radius: 16px; overflow: hidden; border: 1px solid #E8E6E1; }
+    .header { background: ${EMAIL_BRAND.primary}; border-bottom: 3px solid ${EMAIL_BRAND.gold}; padding: 32px 36px; }
     .header h1 { margin: 0; color: #fff; font-size: 22px; font-weight: 600; }
     .header p { margin: 4px 0 0; color: rgba(255,255,255,0.75); font-size: 13px; }
     .body { padding: 32px 36px; }
-    .body p { line-height: 1.6; color: #4A4740; margin: 0 0 16px; }
-    .btn { display: inline-block; background: #01696F; color: #fff; text-decoration: none; padding: 14px 28px; border-radius: 8px; font-weight: 600; font-size: 15px; margin: 8px 0 20px; }
+    .body p { line-height: 1.6; color: ${EMAIL_BRAND.text}; margin: 0 0 16px; }
+    .body a { color: ${EMAIL_BRAND.primary}; }
+    .body .btn { display: inline-block; background: ${EMAIL_BRAND.primary}; color: ${EMAIL_BRAND.white}; text-decoration: none; padding: 14px 28px; border-radius: 8px; font-weight: 600; font-size: 15px; margin: 8px 0 20px; }
     .note { font-size: 12px; color: #7A7974; }
     .footer { padding: 20px 36px; border-top: 1px solid #E8E6E1; font-size: 12px; color: #7A7974; }
   </style>

@@ -1,0 +1,3 @@
+# Indexed CRM tags and personal saved views
+
+Tags describe additional contact segments without replacing relationship, role, source, follow-up, or Deal Contact membership. Tenant-scoped tag identities and indexed contact assignments support filtering; transactional SQLite triggers keep those assignments synchronized with the existing contact JSON so imports and older service writers remain compatible. Rename preserves identity, merge updates assignments and saved filters atomically, and archive removes a tag from suggestions while preserving existing assignments and saved searches; personal views persist filters under the authenticated user's tenant and identity and always reapply current contact permissions.

@@ -1,6 +1,9 @@
+import { TransactionOutlineTab } from '@/components/transactions/TransactionOutlineTab'
+import type { OutlineSection } from '@/components/transactions/TransactionOutlineModal'
 import { TransactionFinancials, useFinancialRecord } from '@/components/transactions/TransactionFinancials'
 import { useState, useEffect } from 'react'
 import { Layout } from '@/components/layout/Layout'
+import { toast } from '@/lib/feedback'
 import { TransactionProvider, useTransactionDetail } from '@/components/transactions/TransactionContext'
 import { TransactionHeader } from '@/components/transactions/TransactionHeader'
 import { TransactionLeftPanel } from '@/components/transactions/TransactionLeftPanel'
@@ -29,7 +32,7 @@ function TransactionDetailContent() {
     fetchTransaction
   } = useTransactionDetail()
 
-  const [mainTab, setMainTab] = useState<'tasks' | 'documents' | 'board_package' | 'offers' | 'outcomes' | 'timeline' | 'settings' | 'financials'>('tasks')
+  const [mainTab, setMainTab] = useState<'outline' | 'tasks' | 'documents' | 'board_package' | 'offers' | 'outcomes' | 'timeline' | 'settings' | 'financials'>('outline')
 
   const financial = useFinancialRecord(id)
   useEffect(() => { void financial.reload() }, [data?.transaction?.revision, financial.reload])
@@ -37,6 +40,8 @@ function TransactionDetailContent() {
   // Modal states
   const [isEditOpen, setIsEditOpen] = useState(false)
   const [isOutlineEditOpen, setIsOutlineEditOpen] = useState(false)
+  const [outlineSection, setOutlineSection] = useState<OutlineSection>('parties')
+  const editOutline = (section: OutlineSection) => { setOutlineSection(section); setIsOutlineEditOpen(true) }
   const [lockConfirmOpen, setLockConfirmOpen] = useState(false)
   const [emailModalOpen, setEmailModalOpen] = useState(false)
   const [isCdaOpen, setIsCdaOpen] = useState(false)
@@ -85,6 +90,7 @@ function TransactionDetailContent() {
   const isCoopOrCondo = /co-?op|condo/i.test(tx.property_type || '') || /co-?op|condo/i.test(tx.name || '')
 
   const tabItems = [
+    { key: 'outline' as const, label: 'Outline', badge: 0 },
     { key: 'tasks' as const, label: 'Tasks', badge: tasks.length },
     { key: 'documents' as const, label: 'Documents', badge: data.documents?.length || 0 },
     ...(isCoopOrCondo ? [{ key: 'board_package' as const, label: 'Board Package', badge: 0 }] : []),
@@ -112,12 +118,19 @@ function TransactionDetailContent() {
           body.print-active-deal-sheet * {
             visibility: hidden !important;
           }
+          body.print-active-deal-sheet *:has(#printable-deal-sheet) {
+            display: contents !important;
+          }
+          body.print-active-deal-sheet > :not(:has(#printable-deal-sheet)):not(#printable-deal-sheet),
+          body.print-active-deal-sheet *:has(#printable-deal-sheet) > :not(:has(#printable-deal-sheet)):not(#printable-deal-sheet) {
+            display: none !important;
+          }
           body.print-active-deal-sheet #printable-deal-sheet,
           body.print-active-deal-sheet #printable-deal-sheet * {
             visibility: visible !important;
           }
           body.print-active-deal-sheet #printable-deal-sheet {
-            position: absolute !important;
+            position: static !important;
             left: 0 !important;
             top: 0 !important;
             width: 100% !important;
@@ -148,7 +161,8 @@ function TransactionDetailContent() {
         setEmailBody={setEmailBody}
         setSelectedRecipients={setSelectedRecipients}
         setIsCdaOpen={setIsCdaOpen}
-        setIsOutlineEditOpen={setIsOutlineEditOpen}
+        openOutline={() => { setMainTab('outline'); requestAnimationFrame(() => document.getElementById('deal-financial-panel')?.scrollIntoView({ behavior: 'smooth' })) }}
+        setIsOutlineEditOpen={() => editOutline('parties')}
       />
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 print-grid mt-4">
@@ -166,8 +180,8 @@ function TransactionDetailContent() {
                   key={item.key}
                   onClick={() => setMainTab(item.key)}
                   className={clsx(
-                    "flex-none min-w-max px-3 py-2 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer",
-                    isActive ? "bg-blue-600 text-white shadow-md" : "text-gray-500 hover:text-gray-800 hover:bg-gray-50"
+                    "flex-none min-w-max px-3 py-2 rounded-ws-sm text-xs font-bold transition-all flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer",
+                    isActive ? "bg-ws-primary text-ws-primary-foreground shadow-sm" : "text-ws-ink-muted hover:text-ws-ink hover:bg-ws-subtle"
                   )}
                 >
                   <span>{item.label}</span>
@@ -185,6 +199,7 @@ function TransactionDetailContent() {
           </div>
 
           {/* Active Tab Panel */}
+          {mainTab === 'outline' && <TransactionOutlineTab onEdit={editOutline} onFinancials={() => setMainTab('financials')} />}
           {mainTab === 'financials' && <TransactionFinancials {...financial} />}
           {mainTab === 'tasks' && <TransactionTasksTab />}
           {mainTab === 'documents' && <TransactionDocumentsTab />}
@@ -201,7 +216,7 @@ function TransactionDetailContent() {
 
       {/* Modals & Overlays */}
       <EditDetailsModal isOpen={isEditOpen} onClose={() => setIsEditOpen(false)} />
-      <TransactionOutlineModal isOpen={isOutlineEditOpen} onClose={() => setIsOutlineEditOpen(false)} />
+      <TransactionOutlineModal initialSection={outlineSection} isOpen={isOutlineEditOpen} onClose={() => setIsOutlineEditOpen(false)} />
       <LockConfirmModal isOpen={lockConfirmOpen} onClose={() => setLockConfirmOpen(false)} />
       {isCdaOpen && (
         <CDAModal
@@ -266,7 +281,7 @@ function TransactionDetailContent() {
                 fetchTransaction()
               } else {
                 const d = await res.json()
-                alert(d.error || 'Failed to update status')
+                toast.error(d.error || 'Failed to update status')
               }
             } catch (err) { console.error(err) }
           }}

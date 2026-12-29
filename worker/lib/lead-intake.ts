@@ -1,5 +1,6 @@
 import type { D1Database, Fetcher } from "@cloudflare/workers-types";
 import { notifyAgent } from "./agent-notifications";
+import { resolveLeadAssignment } from './lead-assignment';
 export interface Intake {
   tenant_id: string;
   id: string;
@@ -26,6 +27,17 @@ export async function processIntake(
     .bind(intake.tenant_id, intake.id)
     .run();
   if (!claim.meta.changes) return "processing";
+  if (!assignee) {
+    const assignment = await resolveLeadAssignment(env.DB, intake.tenant_id, '')
+    if (!assignment.id) {
+      await env.DB.prepare("UPDATE listing_lead_intakes SET status='pending',updated_at=datetime('now') WHERE tenant_id=? AND id=?")
+        .bind(intake.tenant_id, intake.id).run()
+      return 'pending'
+    }
+    assignee = assignment.id
+    await env.DB.prepare("UPDATE listing_lead_intakes SET assigned_to=? WHERE tenant_id=? AND id=? AND assigned_to=''")
+      .bind(assignee, intake.tenant_id, intake.id).run()
+  }
   let status = "failed",
     contactId: string | null = null;
   try {
@@ -59,11 +71,13 @@ export async function processIntake(
     /* Durable intake remains available to the broker when CRM is unavailable. */
   }
   if (status === "delivered") {
+    const routedEmail = await env.DB.prepare('SELECT 1 FROM listing_lead_email_jobs WHERE tenant_id=? AND intake_id=? LIMIT 1').bind(intake.tenant_id, intake.id).first()
     await notifyAgent(env.DB, {
       id: `lead:${intake.tenant_id}:${intake.id}:${assignee}`,
       tenantId: intake.tenant_id,
       userId: assignee,
       category: "leads",
+      email: !routedEmail,
       message: "A new property inquiry is available in your CRM.",
       path: "/marketing/crm",
       origin,
@@ -87,11 +101,13 @@ export async function processIntake(
         path: "/settings?tab=pilot",
         origin,
       });
+    const routedEmail = await env.DB.prepare('SELECT 1 FROM listing_lead_email_jobs WHERE tenant_id=? AND intake_id=? LIMIT 1').bind(intake.tenant_id, intake.id).first()
     await notifyAgent(env.DB, {
       id: `lead-pending:${intake.tenant_id}:${intake.id}`,
       tenantId: intake.tenant_id,
-      userId: intake.assigned_to,
+      userId: intake.assigned_to || assignee,
       category: "leads",
+      email: !routedEmail,
       message: "An inquiry from your listing link was saved for broker review.",
       path: "/marketing/crm",
       origin,

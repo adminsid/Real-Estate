@@ -1,3 +1,22 @@
+import {
+  operationsConnections,
+  type WorkspaceRead,
+} from './operations-connections'
+import {
+  operationsTaskRoute,
+  type OperationsWrite,
+} from './operations-task-commands'
+import { notifyProjectLive, openProjectLive } from './operations-live'
+import { readOperationsBody as readBody } from './operations-body'
+import {
+  operationsManager,
+  projectVisibility,
+  projectAccess,
+  projectCapabilities,
+  projectRoster,
+  projectAssignments,
+} from './operations-access'
+import { handleOperationsTeam } from './operations-team'
 import { searchOperationsRecords } from './operations-records'
 import { handleOperationsFiles } from './operations-files'
 import {
@@ -12,11 +31,11 @@ import {
   validateAssetReferences,
   taskFromInput,
   validateDetails,
-  validateAssignments,
 } from './operations-validation'
 import type { Env } from '../index'
 import { requireAuth } from './auth'
 import {
+  taskAssetSnapshot,
   buildProcedure,
   emptyWorkflow,
   newTask,
@@ -24,39 +43,19 @@ import {
   type ProjectTask,
   type ProjectWorkflow,
 } from '../../src/domain/operations'
-const json = (data: unknown, status = 200) => Response.json(data, { status })
+const json = (data: unknown, status = 200) =>
+  Response.json(data, {
+    status,
+    headers: { 'Cache-Control': 'private, no-store' },
+  })
 const ok = (data: unknown) => json({ success: true, data })
 const err = (error: string, status = 400) =>
   json({ success: false, error }, status)
-async function readBody(request: Request): Promise<Record<string, unknown>> {
-  const reader = request.body?.getReader()
-  if (!reader) throw new Error('Missing request body')
-  const chunks: Uint8Array[] = []
-  let length = 0
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    length += value.byteLength
-    if (length > 1000000) {
-      await reader.cancel()
-      throw new Error('Project request is too large')
-    }
-    chunks.push(value)
-  }
-  const bytes = new Uint8Array(length)
-  let offset = 0
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset)
-    offset += chunk.length
-  }
-  const body: unknown = JSON.parse(new TextDecoder().decode(bytes))
-  if (!body || typeof body !== 'object' || Array.isArray(body))
-    throw new Error('Expected a JSON object')
-  return body as Record<string, unknown>
-}
 
 type OperationsProjectRow = {
   id: string
+  owner_user_id: string | null
+  created_by_user_id: string | null
   tenant_id: string
   name: string
   client_name: string | null
@@ -123,6 +122,8 @@ function projectFromRows(
 ) {
   return {
     id: row.id,
+    ownerUserId: row.owner_user_id || '',
+    createdByUserId: row.created_by_user_id || '',
     name: row.name,
     version: Number(row.version ?? 1),
     clientName: row.client_name || '',
@@ -167,7 +168,26 @@ function projectFromRows(
     updatedAt: row.updated_at,
   }
 }
-async function loadOperationsProject(
+export async function decorateProject(
+  env: Env,
+  session: { userId: string; tenantId: string; role: string },
+  project: NonNullable<Awaited<ReturnType<typeof loadOperationsProject>>>,
+) {
+  const members = await env.DB.prepare(
+    "SELECT m.user_id FROM operations_project_members m JOIN users u ON u.id=m.user_id AND u.tenant_id=m.tenant_id AND u.is_active=1 WHERE m.project_id=? AND m.tenant_id=? AND m.state='accepted'",
+  )
+    .bind(project.id, session.tenantId)
+    .all<{ user_id: string }>()
+  return {
+    ...project,
+    workflow: {
+      ...project.workflow,
+      collaboratorIds: members.results.map((member) => member.user_id),
+    },
+    capabilities: projectCapabilities(session, project.ownerUserId),
+  }
+}
+export async function loadOperationsProject(
   env: Env,
   tenantId: string,
   projectId: string,
@@ -192,47 +212,108 @@ async function loadOperationsProject(
   return row ? projectFromRows(row, tasks.results, comments.results) : null
 }
 
-export async function handleOperations(request: Request, env: Env) {
+export async function handleOperations(
+  request: Request,
+  env: Env,
+  read: WorkspaceRead = async () => new Response(null, { status: 503 }),
+  internal: OperationsWrite = {},
+) {
   const path = new URL(request.url).pathname
   const method = request.method
-  const session = await requireAuth(request, env.JWT_SECRET, env.DB)
+  const session =
+    internal.actor || (await requireAuth(request, env.JWT_SECRET, env.DB))
   const actor = await env.DB.prepare(
     'SELECT * FROM users WHERE id=? AND tenant_id=?',
   )
     .bind(session.userId, session.tenantId)
     .first<{ name?: string }>()
   const author = actor?.name || session.userId
-  const reviewer = ['admin', 'broker'].includes(session.role)
+  const reviewer = operationsManager(session)
 
   if (!canAccessOperationsWorkspace(session.role)) {
     return err('No access to operations workspace', 403)
   }
 
+  const liveMatch = path.match(/^\/api\/operations\/projects\/([\w-]+)\/live$/)
+  if (liveMatch) return openProjectLive(request, env, session, liveMatch[1])
+  const save = (
+    id: string,
+    body: Record<string, unknown>,
+    options: OperationsWrite = {},
+  ) =>
+    handleOperations(
+      new Request(
+        new URL(
+          `/api/operations/projects/${encodeURIComponent(id)}`,
+          request.url,
+        ),
+        { method: 'PUT', headers: request.headers, body: JSON.stringify(body) },
+      ),
+      env,
+      read,
+      options,
+    )
+  const taskResponse = await operationsTaskRoute(
+    request,
+    env,
+    session,
+    (id) =>
+      loadOperationsProject(env, session.tenantId, id) as Promise<
+        import('../../src/domain/operations').ProjectRecord | null
+      >,
+    save,
+  )
+  if (taskResponse) return taskResponse
+  const connections = await operationsConnections(request, env, session, read)
+  if (connections) return connections
+  const teamResponse = await handleOperationsTeam(request, env, session, author)
+  if (teamResponse) return teamResponse
+
   if (path === '/api/operations/records' && method === 'GET')
-    return searchOperationsRecords(request, env, session)
+    return searchOperationsRecords(request, env, session, read)
 
   if (path === '/api/operations/members' && method === 'GET') {
-    const rows = await env.DB.prepare(
-      "SELECT id,name,role,avatar_url AS avatarUrl FROM users WHERE tenant_id=? AND is_active=1 AND role IN ('admin','broker','salesperson') ORDER BY name",
-    )
-      .bind(session.tenantId)
-      .all()
-    return ok(rows.results)
+    const projectId =
+      new URL(request.url).searchParams.get('projectId') || undefined
+    if (projectId && !(await projectAccess(env, session, projectId)))
+      return err('Project not found', 404)
+    return ok(await projectRoster(env, session, projectId))
   }
 
   if (path === '/api/operations/projects' && method === 'GET') {
     // Bound the portfolio and load related rows in two queries, independent of project count.
     const page = Number(new URL(request.url).searchParams.get('page') || 0)
     if (!Number.isInteger(page) || page < 0) return err('Invalid page')
+    const params = new URL(request.url).searchParams
+    const visibility = projectVisibility(session)
+    const owner = params.get('agentId') || ''
+    const scope = params.get('scope') || 'all'
+    if (!['all', 'mine', 'shared', 'unresolved'].includes(scope))
+      return err('Invalid project scope')
+    const conditions = ['tenant_id=?', visibility.sql]
+    const args: (string | number)[] = [session.tenantId, ...visibility.args]
+    if (owner) {
+      conditions.push('owner_user_id=?')
+      args.push(owner)
+    }
+    if (scope === 'mine') {
+      conditions.push('owner_user_id=?')
+      args.push(session.userId)
+    }
+    if (scope === 'shared') {
+      conditions.push('(owner_user_id IS NULL OR owner_user_id!=?)')
+      args.push(session.userId)
+    }
+    if (scope === 'unresolved') conditions.push('owner_user_id IS NULL')
     const rows = await env.DB.prepare(
-      'SELECT * FROM operations_projects WHERE tenant_id=? ORDER BY updated_at DESC,id LIMIT 100 OFFSET ?',
+      `SELECT * FROM operations_projects WHERE ${conditions.join(' AND ')} ORDER BY updated_at DESC,id LIMIT 100 OFFSET ?`,
     )
-      .bind(session.tenantId, page * 100)
+      .bind(...args, page * 100)
       .all<OperationsProjectRow>()
     const ids = rows.results.map((row) => row.id)
     if (!ids.length) return ok({ projects: [], hasMore: false })
     const placeholders = ids.map(() => '?').join(',')
-    const [tasks, comments] = await Promise.all([
+    const [tasks, comments, memberships] = await Promise.all([
       env.DB.prepare(
         `SELECT * FROM operations_project_tasks WHERE tenant_id=? AND project_id IN (${placeholders}) ORDER BY due_date,created_at`,
       )
@@ -243,26 +324,69 @@ export async function handleOperations(request: Request, env: Env) {
       )
         .bind(session.tenantId, ...ids)
         .all<OperationsCommentRow>(),
+      env.DB.prepare(
+        `SELECT m.project_id,m.user_id FROM operations_project_members m JOIN users u ON u.id=m.user_id AND u.tenant_id=m.tenant_id AND u.is_active=1 WHERE m.tenant_id=? AND m.state='accepted' AND m.project_id IN (${placeholders})`,
+      )
+        .bind(session.tenantId, ...ids)
+        .all<{ project_id: string; user_id: string }>(),
     ])
     return ok({
-      projects: rows.results.map((row) =>
-        projectFromRows(
+      projects: rows.results.map((row) => ({
+        ...projectFromRows(
           row,
           tasks.results.filter((t) => t.project_id === row.id),
           comments.results.filter((c) => c.project_id === row.id),
         ),
-      ),
+        capabilities: projectCapabilities(session, row.owner_user_id),
+        workflow: {
+          ...emptyWorkflow(),
+          ...JSON.parse(row.workflow_json || '{}'),
+          collaboratorIds: memberships.results
+            .filter((m) => m.project_id === row.id)
+            .map((m) => m.user_id),
+        },
+      })),
       hasMore: rows.results.length === 100,
     })
   }
 
   if (path === '/api/operations/projects' && method === 'POST') {
+    if (session.role === 'assistant')
+      return err('Assistants can only join invited projects', 403)
     let body: Record<string, unknown>
     try {
       body = await readBody(request)
     } catch (error) {
       return err((error as Error).message)
     }
+    if ((body.workflow as ProjectWorkflow | undefined)?.collaboratorIds?.length)
+      return err('Use project invitations to add teammates')
+    let ownerId =
+      typeof body.ownerUserId === 'string' ? body.ownerUserId : session.userId
+    if (!reviewer && ownerId !== session.userId)
+      return err('Agents can only create their own projects', 403)
+    if (
+      reviewer &&
+      body.ownerUserId === undefined &&
+      body.owner &&
+      body.owner !== author
+    ) {
+      const matches = await env.DB.prepare(
+        "SELECT id FROM users WHERE tenant_id=? AND is_active=1 AND role IN ('admin','broker','salesperson') AND name=?",
+      )
+        .bind(session.tenantId, String(body.owner))
+        .all<{ id: string }>()
+      if (matches.results.length !== 1)
+        return err('Select the project lead from workspace users')
+      ownerId = matches.results[0].id
+    }
+    const lead = await env.DB.prepare(
+      "SELECT id,name FROM users WHERE id=? AND tenant_id=? AND is_active=1 AND role IN ('admin','broker','salesperson')",
+    )
+      .bind(ownerId, session.tenantId)
+      .first<{ id: string; name: string }>()
+    if (!lead) return err('Select an active project lead in this workspace')
+    body.owner = lead.name || ownerId
     const name = typeof body.name === 'string' ? body.name.trim() : ''
     if (!name) {
       return err('Project name is required', 400)
@@ -357,14 +481,49 @@ export async function handleOperations(request: Request, env: Env) {
       (body.assets || []) as Array<{ id: string }>,
     )
     if (assetReferenceError) return err(assetReferenceError)
-    const assignmentError = await validateAssignments(
+    const assignmentError = await projectAssignments(
       env,
-      session.tenantId,
+      session,
+      '',
+      ownerId,
       body.tasks,
-      (body.workflow as ProjectWorkflow | undefined)?.collaboratorIds,
     )
     if (assignmentError) return err(assignmentError)
-    const projectId = crypto.randomUUID()
+    let projectId = crypto.randomUUID()
+    if (body.creation_request_id !== undefined) {
+      if (
+        typeof body.creation_request_id !== 'string' ||
+        !/^[\w-]{10,80}$/.test(body.creation_request_id)
+      )
+        return err('Invalid project creation request ID')
+      const digest = await crypto.subtle.digest(
+        'SHA-256',
+        new TextEncoder().encode(
+          `${session.tenantId}:${session.userId}:${body.creation_request_id}`,
+        ),
+      )
+      projectId =
+        'project-' +
+        Array.from(new Uint8Array(digest))
+          .map((byte) => byte.toString(16).padStart(2, '0'))
+          .join('')
+      const previous = await loadOperationsProject(
+        env,
+        session.tenantId,
+        projectId,
+      )
+      if (previous) {
+        if (!(await projectAccess(env, session, projectId)))
+          return err('This creation request has already been completed', 409)
+        return json(
+          {
+            success: true,
+            project: await decorateProject(env, session, previous),
+          },
+          200,
+        )
+      }
+    }
     const now = new Date().toISOString()
     const clientName =
       typeof body.clientName === 'string' ? body.clientName.trim() : ''
@@ -396,10 +555,8 @@ export async function handleOperations(request: Request, env: Env) {
     const initialVersion = 1
 
     const linkValidationError = await validateOperationsLinks(
-      env,
-      session.tenantId,
       { dealId, crmContactId, listingId },
-      { userId: session.userId, role: session.role },
+      read,
     )
     if (linkValidationError) {
       return err(linkValidationError.message, linkValidationError.status)
@@ -409,8 +566,8 @@ export async function handleOperations(request: Request, env: Env) {
       env.DB.prepare(
         `INSERT INTO operations_projects (
           id,tenant_id,name,client_name,property_address,deal_id,listing_id,crm_contact_id,owner,signed_date,
-          current_stage,status,due_date,completion,assets_json,version,created_at,updated_at,workflow_json
-          ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+          current_stage,status,due_date,completion,assets_json,version,created_at,updated_at,workflow_json,owner_user_id,created_by_user_id
+          ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       ).bind(
         projectId,
         session.tenantId,
@@ -431,6 +588,8 @@ export async function handleOperations(request: Request, env: Env) {
         now,
         now,
         JSON.stringify(body.workflow || emptyWorkflow()),
+        ownerId,
+        session.userId,
       ),
     ]
     for (const value of (body.tasks || []) as Array<Record<string, unknown>>) {
@@ -484,7 +643,13 @@ export async function handleOperations(request: Request, env: Env) {
       session.tenantId,
       projectId,
     )
-    return json({ success: true, project }, 201)
+    return json(
+      {
+        success: true,
+        project: project ? await decorateProject(env, session, project) : null,
+      },
+      201,
+    )
   }
 
   const fileResponse = await handleOperationsFiles(request, env, session)
@@ -493,6 +658,9 @@ export async function handleOperations(request: Request, env: Env) {
   const projectMatch = path.match(/^\/api\/operations\/projects\/([^/]+)$/)
   if (projectMatch) {
     const projectId = decodeURIComponent(projectMatch[1])
+    const access = await projectAccess(env, session, projectId)
+    if (!access) return err('Project not found', 404)
+    const capabilities = projectCapabilities(session, access.owner_user_id)
 
     if (method === 'GET') {
       const project = await loadOperationsProject(
@@ -501,7 +669,7 @@ export async function handleOperations(request: Request, env: Env) {
         projectId,
       )
       if (!project) return err('Project not found', 404)
-      return ok({ project })
+      return ok({ project: await decorateProject(env, session, project) })
     }
 
     if (method === 'DELETE') {
@@ -530,6 +698,7 @@ export async function handleOperations(request: Request, env: Env) {
         .run()
       if (!result.meta.changes)
         return err('Project changed. Reload it before deleting.', 409)
+      await notifyProjectLive(env, session.tenantId, projectId)
       return ok({ success: true, deleted: true })
     }
 
@@ -546,6 +715,65 @@ export async function handleOperations(request: Request, env: Env) {
         projectId,
       )
       if (!existing) return err('Project not found', 404)
+      const earlyProblem = validateDetails(body)
+      if (earlyProblem) return err(earlyProblem)
+      if (
+        body.ownerUserId !== undefined &&
+        body.ownerUserId !== existing.ownerUserId
+      )
+        return err('Use management ownership transfer', 403)
+      if (
+        body.createdByUserId !== undefined &&
+        body.createdByUserId !== existing.createdByUserId
+      )
+        return err('Project creator cannot be changed', 403)
+      if (body.owner !== undefined && body.owner !== existing.owner)
+        return err('Use management ownership transfer', 403)
+      const currentMembers = (await decorateProject(env, session, existing))
+        .workflow.collaboratorIds
+      const suppliedMembers = (body.workflow as ProjectWorkflow | undefined)
+        ?.collaboratorIds
+      if (
+        suppliedMembers &&
+        JSON.stringify([...suppliedMembers].sort()) !==
+          JSON.stringify([...currentMembers].sort())
+      )
+        return err('Use project invitations to change the team', 403)
+      if (body.workflow) {
+        const { collaboratorIds: _ignored, ...workflow } =
+          body.workflow as ProjectWorkflow
+        body.workflow = workflow
+      }
+      if (!capabilities.manage) {
+        for (const key of [
+          'name',
+          'clientName',
+          'propertyAddress',
+          'dealId',
+          'listingId',
+          'crmContactId',
+          'signedDate',
+          'currentStage',
+          'status',
+          'dueDate',
+          'completion',
+          'workflow',
+        ] as const) {
+          let previous: unknown = existing[key]
+          if (key === 'workflow') {
+            const { collaboratorIds: _ignored, ...workflow } = existing.workflow
+            previous = workflow
+          }
+          if (
+            body[key] !== undefined &&
+            JSON.stringify(body[key]) !== JSON.stringify(previous)
+          )
+            return err(
+              'Only the lead or management can change project settings',
+              403,
+            )
+        }
+      }
       if (!Number.isInteger(body.version) || Number(body.version) < 1)
         return err(
           'version is required for updates and must be a positive integer',
@@ -594,22 +822,39 @@ export async function handleOperations(request: Request, env: Env) {
       )
         return err('completion must be between 0 and 100')
       const links = {
-        dealId: body.dealId as string | undefined,
-        listingId: body.listingId as string | undefined,
-        crmContactId: body.crmContactId as string | undefined,
+        dealId:
+          body.dealId !== existing.dealId
+            ? (body.dealId as string | undefined)
+            : undefined,
+        listingId:
+          body.listingId !== existing.listingId
+            ? (body.listingId as string | undefined)
+            : undefined,
+        crmContactId:
+          body.crmContactId !== existing.crmContactId
+            ? (body.crmContactId as string | undefined)
+            : undefined,
       }
       const linkError = await validateOperationsLinks(
-        env,
-        session.tenantId,
-        links,
-        session,
+        {
+          ...links,
+          ...(links.dealId || links.listingId
+            ? {
+                dealId: (body.dealId ?? existing.dealId) as string,
+                listingId: (body.listingId ?? existing.listingId) as string,
+              }
+            : {}),
+        },
+        read,
       )
       if (linkError) return err(linkError.message, linkError.status)
-      const assignmentError = await validateAssignments(
+      const assignmentError = await projectAssignments(
         env,
-        session.tenantId,
+        session,
+        projectId,
+        access.owner_user_id,
         body.tasks,
-        (body.workflow as ProjectWorkflow | undefined)?.collaboratorIds,
+        existing.tasks,
       )
       if (assignmentError) return err(assignmentError)
       const assetReferenceError = validateAssetReferences(
@@ -620,8 +865,27 @@ export async function handleOperations(request: Request, env: Env) {
       const tasks = Array.isArray(body.tasks)
         ? body.tasks.map(taskFromInput)
         : (existing.tasks as ProjectTask[])
+      if (
+        !reviewer &&
+        existing.tasks.some(
+          (old) => old.requiresApproval && !tasks.some((t) => t.id === old.id),
+        )
+      )
+        return err(
+          'Only management can remove a deliverable requiring approval',
+          403,
+        )
       for (const task of tasks) {
         const old = existing.tasks.find((t) => t.id === task.id)
+        if (
+          !capabilities.manage &&
+          (task.requiresApproval !== (old?.requiresApproval || false) ||
+            task.approverId !== (old?.approverId || ''))
+        )
+          return err(
+            'Only the lead or management can change review requirements',
+            403,
+          )
         if (old?.requiresApproval && !task.requiresApproval && !reviewer)
           return err(
             'Only a broker or admin can remove a required approval',
@@ -651,19 +915,15 @@ export async function handleOperations(request: Request, env: Env) {
           ].some(
             (key) =>
               JSON.stringify(task[key as keyof ProjectTask]) !==
-              JSON.stringify(old[key]),
+              JSON.stringify(old[key as keyof typeof old]),
           )
         const assetChanged =
           old &&
           Array.isArray(body.assets) &&
           task.assetIds.some(
             (id) =>
-              JSON.stringify(existing.assets.find((a) => a.id === id)) !==
-              JSON.stringify(
-                (body.assets as Array<Record<string, unknown>>).find(
-                  (a) => a.id === id,
-                ),
-              ),
+              taskAssetSnapshot([id], existing.assets) !==
+              taskAssetSnapshot([id], body.assets as unknown[]),
           )
         task.approvedBy = old?.approvedBy || ''
         task.approvedAt = old?.approvedAt || ''
@@ -681,7 +941,10 @@ export async function handleOperations(request: Request, env: Env) {
           old?.status !== 'approved' &&
           old?.status !== 'done'
         ) {
-          if (!reviewer && task.approverId !== session.userId)
+          if (
+            session.role === 'assistant' ||
+            (!reviewer && task.approverId !== session.userId)
+          )
             return err(
               'Only the assigned approver or broker can approve this task',
               403,
@@ -708,12 +971,13 @@ export async function handleOperations(request: Request, env: Env) {
           )
       }
       if (
-        (body.currentStage === 'Completed' || body.status === 'Complete') &&
-        !(
-          body.workflow &&
-          ['withdrawn', 'expired', 'cancelled'].includes(
-            String((body.workflow as ProjectWorkflow).result),
-          )
+        ((body.currentStage ?? existing.currentStage) === 'Completed' ||
+          (body.status ?? existing.status) === 'Complete') &&
+        !['withdrawn', 'expired', 'cancelled'].includes(
+          String(
+            (body.workflow as ProjectWorkflow | undefined)?.result ??
+              existing.workflow.result,
+          ),
         ) &&
         tasks.some((t) => t.status !== 'done')
       )
@@ -752,7 +1016,7 @@ export async function handleOperations(request: Request, env: Env) {
         body.tasks === undefined &&
         body.comments === undefined
       )
-        return ok({ project: existing })
+        return ok({ project: await decorateProject(env, session, existing) })
       const commandId = crypto.randomUUID()
       const guard =
         'EXISTS(SELECT 1 FROM operations_projects WHERE id=? AND tenant_id=? AND version=? AND last_command_id=?)'
@@ -762,29 +1026,61 @@ export async function handleOperations(request: Request, env: Env) {
         existing.version + 1,
         commandId,
       ]
+      const visibility = projectVisibility(session)
       const statements = [
         env.DB.prepare(
-          `UPDATE operations_projects SET ${[...updates, "updated_at=datetime('now')", 'version=version+1', 'last_command_id=?'].join(',')} WHERE id=? AND tenant_id=? AND version=?`,
+          `UPDATE operations_projects SET ${[...updates, "updated_at=datetime('now')", 'version=version+1', 'last_command_id=?'].join(',')} WHERE id=? AND tenant_id=? AND version=? AND ${visibility.sql} AND EXISTS(SELECT 1 FROM users WHERE id=? AND tenant_id=? AND is_active=1 AND role=?)`,
         ).bind(
           ...values,
           commandId,
           projectId,
           session.tenantId,
           existing.version,
+          ...visibility.args,
+          session.userId,
+          session.tenantId,
+          session.role,
         ),
       ]
-      if (Array.isArray(body.tasks)) {
-        statements.push(
-          env.DB.prepare(
-            `DELETE FROM operations_project_tasks WHERE project_id=? AND tenant_id=? AND ${guard}`,
-          ).bind(projectId, session.tenantId, ...guardArgs),
-        )
-        for (const task of tasks)
+      if (Array.isArray(body.tasks) || body.assets !== undefined) {
+        if (!internal.taskId) {
+          const ids = tasks.map((t) => t.id)
           statements.push(
             env.DB.prepare(
-              `INSERT INTO operations_project_tasks
-              (id,tenant_id,project_id,title,owner,due_date,status,created_at,updated_at,details_json)
-              SELECT ?,?,?,?,?,?,?,?, ?,? WHERE ${guard}`,
+              `DELETE FROM operations_project_tasks WHERE project_id=? AND tenant_id=? AND ${ids.length ? 'id NOT IN (SELECT value FROM json_each(?)) AND ' : ''}${guard}`,
+            ).bind(
+              projectId,
+              session.tenantId,
+              ...(ids.length ? [JSON.stringify(ids)] : []),
+              ...guardArgs,
+            ),
+          )
+        } else if (!tasks.some((t) => t.id === internal.taskId)) {
+          statements.push(
+            env.DB.prepare(
+              `DELETE FROM operations_project_tasks WHERE id=? AND project_id=? AND tenant_id=? AND ${guard}`,
+            ).bind(internal.taskId, projectId, session.tenantId, ...guardArgs),
+          )
+        }
+        for (const task of tasks.filter(
+          (t) => !internal.taskId || t.id === internal.taskId,
+        )) {
+          const occupied = await env.DB.prepare(
+            'SELECT project_id,tenant_id FROM operations_project_tasks WHERE id=?',
+          )
+            .bind(task.id)
+            .first<{ project_id: string; tenant_id: string }>()
+          if (
+            occupied &&
+            (occupied.project_id !== projectId ||
+              occupied.tenant_id !== session.tenantId)
+          )
+            return err('Task ID is unavailable')
+          statements.push(
+            env.DB.prepare(
+              `INSERT INTO operations_project_tasks(id,tenant_id,project_id,title,owner,due_date,status,created_at,updated_at,details_json)
+            SELECT ?,?,?,?,?,?,?,?,?,? WHERE ${guard}
+            ON CONFLICT(id) DO UPDATE SET title=excluded.title,owner=excluded.owner,due_date=excluded.due_date,status=excluded.status,updated_at=excluded.updated_at,details_json=excluded.details_json WHERE operations_project_tasks.project_id=excluded.project_id AND operations_project_tasks.tenant_id=excluded.tenant_id`,
             ).bind(
               task.id,
               session.tenantId,
@@ -799,6 +1095,23 @@ export async function handleOperations(request: Request, env: Env) {
               ...guardArgs,
             ),
           )
+        }
+      }
+      if (internal.textState) {
+        const text = internal.textState
+        statements.push(
+          env.DB.prepare(
+            `INSERT INTO operations_task_text(task_id,tenant_id,project_id,generation,state,updated_at) SELECT ?,?,?,?,?,? WHERE ${guard} ON CONFLICT(task_id) DO UPDATE SET generation=excluded.generation,state=excluded.state,updated_at=excluded.updated_at`,
+          ).bind(
+            text.taskId,
+            session.tenantId,
+            projectId,
+            text.generation,
+            text.state,
+            new Date().toISOString(),
+            ...guardArgs,
+          ),
+        )
       }
       for (const task of tasks) {
         const previous = existing.tasks.find((t) => t.id === task.id)
@@ -821,6 +1134,27 @@ export async function handleOperations(request: Request, env: Env) {
           )
         }
       }
+      for (const [key, label] of [
+        ['listingId', 'Listing'],
+        ['dealId', 'Deal'],
+        ['crmContactId', 'Primary client'],
+      ] as const) {
+        if (body[key] !== undefined && body[key] !== existing[key])
+          statements.push(
+            env.DB.prepare(
+              `INSERT INTO operations_project_comments(id,tenant_id,project_id,author,author_user_id,message,created_at) SELECT ?,?,?,?,?,?,? WHERE ${guard}`,
+            ).bind(
+              crypto.randomUUID(),
+              session.tenantId,
+              projectId,
+              author,
+              session.userId,
+              `${label} connection ${body[key] ? (existing[key] ? 'replaced' : 'added') : 'removed'}.`,
+              new Date().toISOString(),
+              ...guardArgs,
+            ),
+          )
+      }
       // Comments are append-only. Existing history and authors cannot be rewritten by a stale client.
       for (const value of (body.comments || []) as Array<
         Record<string, unknown>
@@ -834,7 +1168,9 @@ export async function handleOperations(request: Request, env: Env) {
             `INSERT INTO operations_project_comments(id,tenant_id,project_id,author,message,created_at,task_id,author_user_id)
               SELECT ?,?,?,?,?,?,?,? WHERE ${guard}`,
           ).bind(
-            crypto.randomUUID(),
+            typeof value.id === 'string' && /^[\w-]{1,120}$/.test(value.id)
+              ? value.id
+              : crypto.randomUUID(),
             session.tenantId,
             projectId,
             author,
@@ -849,8 +1185,14 @@ export async function handleOperations(request: Request, env: Env) {
       const results = await env.DB.batch(statements)
       if (results[0].meta.changes !== 1)
         return err('Project version mismatch. Refresh and retry.', 409)
+      if (!internal.textState)
+        await notifyProjectLive(env, session.tenantId, projectId)
       return ok({
-        project: await loadOperationsProject(env, session.tenantId, projectId),
+        project: await decorateProject(
+          env,
+          session,
+          (await loadOperationsProject(env, session.tenantId, projectId))!,
+        ),
       })
     }
   }

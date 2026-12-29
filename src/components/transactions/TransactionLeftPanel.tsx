@@ -1,3 +1,6 @@
+import { useWorkspaceDateTime } from '@/hooks/useWorkspaceDateTime'
+import {RelatedProjects} from '@/pages/operations/RelatedProjects'
+import { DealContactsCard } from './DealContactsCard'
 import { FinancialSummary, type FinancialRecord } from './TransactionFinancials'
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
@@ -15,8 +18,9 @@ interface TransactionLeftPanelProps {
 }
 
 export function TransactionLeftPanel({ setIsOutlineEditOpen, financialRecord, openFinancials }: TransactionLeftPanelProps) {
+  const { formatDate } = useWorkspaceDateTime()
   const { data, historyDeals = [] } = useTransactionDetail()
-  const { transaction: tx, parties = [] } = data
+  const { transaction: tx } = data
 
   const [cardCollapsed, setCardCollapsed] = useState<Record<string, boolean>>({})
   const toggleCard = (key: string) => setCardCollapsed(prev => ({ ...prev, [key]: !prev[key] }))
@@ -34,6 +38,8 @@ export function TransactionLeftPanel({ setIsOutlineEditOpen, financialRecord, op
 
   return (
     <div className="lg:col-span-1 space-y-3">
+      <RelatedProjects kind="deal" id={tx.id}/>
+      <DealContactsCard />
       {/* Deal Failure Alert Box */}
       {tx.status === 'fallen_through' && (
         <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-900 animate-fade-in shadow-sm">
@@ -71,14 +77,14 @@ export function TransactionLeftPanel({ setIsOutlineEditOpen, financialRecord, op
                 <p className="text-xs text-gray-500 mb-1">Target Close</p>
                 <div className="flex items-center gap-1 text-gray-700 font-medium text-sm">
                   <CalendarDays className="h-3.5 w-3.5 text-gray-400 no-print" />
-                  <span className="text-xs">{tx.target_close_date || '—'}</span>
+                  <span className="text-xs">{formatDate(tx.target_close_date) || '—'}</span>
                 </div>
               </div>
               <div>
                 <p className="text-xs text-gray-500 mb-1">Actual Close</p>
                 <div className="flex items-center gap-1 text-gray-700 font-medium text-sm">
                   <CalendarDays className="h-3.5 w-3.5 text-gray-400 no-print" />
-                  <span className="text-xs">{tx.actual_close_date || '—'}</span>
+                  <span className="text-xs">{formatDate(tx.actual_close_date) || '—'}</span>
                 </div>
               </div>
             </div>
@@ -229,7 +235,7 @@ export function TransactionLeftPanel({ setIsOutlineEditOpen, financialRecord, op
             </div>
             <div>
               <p className="text-xs text-gray-500 mb-1">Agreement Expiration</p>
-              <p className="font-semibold text-gray-900 text-sm">{tx.agreement_expiration_date || '—'}</p>
+              <p className="font-semibold text-gray-900 text-sm">{formatDate(tx.agreement_expiration_date) || '—'}</p>
             </div>
           </div>
         )}
@@ -241,7 +247,7 @@ export function TransactionLeftPanel({ setIsOutlineEditOpen, financialRecord, op
           onClick={() => toggleCard('outline')}
           className="w-full flex items-center justify-between px-5 py-3.5 text-left hover:bg-gray-50/50 transition-colors rounded-t-xl"
         >
-          <h3 className="text-sm font-bold text-gray-900">Printable Deal Outline</h3>
+          <h3 className="text-sm font-bold text-gray-900">Deal Outline</h3>
           <div className="flex items-center gap-2">
             <button
               onClick={(e) => { e.stopPropagation(); setIsOutlineEditOpen(true) }}
@@ -291,44 +297,6 @@ export function TransactionLeftPanel({ setIsOutlineEditOpen, financialRecord, op
         )}
       </div>
 
-      {/* Involved Parties */}
-      <div className="rounded-xl border border-gray-200 bg-white shadow-sm">
-        <button
-          onClick={() => toggleCard('parties')}
-          className="w-full flex items-center justify-between px-5 py-3.5 text-left hover:bg-gray-50/50 transition-colors rounded-t-xl"
-        >
-          <h3 className="text-sm font-bold text-gray-900">Involved Parties</h3>
-          <div className="flex items-center gap-1.5">
-            {parties.length > 0 && (
-              <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-blue-100 text-blue-700">{parties.length}</span>
-            )}
-            {cardCollapsed['parties'] ? <ChevronDown className="h-4 w-4 text-gray-400" /> : <ChevronUp className="h-4 w-4 text-gray-400" />}
-          </div>
-        </button>
-        {!cardCollapsed['parties'] && (
-          <div className="px-5 pb-5 border-t border-gray-100 pt-3">
-            <div className="grid grid-cols-2 gap-2">
-              {parties.map((p: any) => (
-                <div key={p.id} className="flex items-center gap-2 p-2.5 rounded-lg border border-gray-100 bg-gray-50/50">
-                  <div className="h-7 w-7 rounded-full bg-blue-100 flex items-center justify-center text-blue-700 font-bold text-[10px] flex-shrink-0">
-                    {(p.first_name?.[0] || '')}{(p.last_name?.[0] || '')}
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <p className="text-xs font-semibold text-gray-900 truncate">
-                      {p.first_name} {p.last_name}
-                    </p>
-                    <p className="text-[10px] text-gray-500 capitalize">{p.role}</p>
-                  </div>
-                </div>
-              ))}
-              {parties.length === 0 && (
-                <p className="col-span-2 text-xs text-gray-500 text-center py-3">No primary client linked.</p>
-              )}
-            </div>
-          </div>
-        )}
-      </div>
-
       {/* History Deals */}
       {historyDeals.length > 0 && (
         <div className="rounded-xl border border-gray-200 bg-white p-5 shadow-sm no-print mt-6">
@@ -350,7 +318,7 @@ export function TransactionLeftPanel({ setIsOutlineEditOpen, financialRecord, op
                   </span>
                 </div>
                 <div className="flex justify-between text-xs text-gray-500">
-                  <span>{h.target_close_date || h.created_at.split(' ')[0]}</span>
+                  <span>{formatDate(h.target_close_date || h.created_at.split(' ')[0])}</span>
                   <span className="font-medium text-gray-700">{h.price ? `$${h.price.toLocaleString()}` : ''}</span>
                 </div>
               </Link>

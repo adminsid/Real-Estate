@@ -1,9 +1,11 @@
+import { useWorkspaceDateTime } from '@/hooks/useWorkspaceDateTime'
 import { useEffect, useRef, useState } from 'react'
 import { useAuth } from '@/context/AuthContext'
 import { listVaults, vaultKey, unlockVault, storeVault, removeVault, replayNote,
   type VaultContents, type VaultRecord, type Preparation } from '@/lib/offline-vault'
 
 export function OfflineNotesPage({ embedded = false }: { embedded?: boolean }) {
+  const { formatDate } = useWorkspaceDateTime()
   const { user } = useAuth()
   const [vaults, setVaults] = useState<VaultRecord[]>([])
   const [selected, setSelected] = useState('')
@@ -71,7 +73,7 @@ export function OfflineNotesPage({ embedded = false }: { embedded?: boolean }) {
   return <Container className="max-w-3xl mx-auto p-6 space-y-4">
     {!embedded && <a href="/" className="underline">Workspace</a>}<Heading className="text-2xl font-bold">Offline access</Heading>
     <p>Private notes are encrypted on this device. Local saves are not server backups. Keep your passphrase; it cannot be recovered. Browser storage can be cleared or evicted.</p>
-    <p>Available offline: saved notes and the contacts, tasks, and events explicitly prepared below. Signing, payments, and sending require a connection. Open this page online once before using it offline.</p>
+    <p>Available offline: saved notes and the tasks and events explicitly prepared below. Contacts require a connection. Signing, payments, and sending require a connection. Open this page online once before using it offline.</p>
     {!contents ? <form className="space-y-3" onSubmit={e => { e.preventDefault(); void action(unlock) }}>
       <label className="block">Device account<select className="block border p-2 w-full" value={selected} onChange={e => setSelected(e.target.value)}>
         <option value="">Enroll current account</option>{vaults.map(v => <option key={v.id} value={v.id}>{v.id}</option>)}
@@ -86,12 +88,11 @@ export function OfflineNotesPage({ embedded = false }: { embedded?: boolean }) {
         if(!response.ok||!body.success)throw Error('Preparation unavailable; existing device data retained');
         const preparation:Preparation=body.data;
         if(preparation.tenantId!==contents.tenantId||preparation.actorId!==contents.actorId)throw Error('Sign in to this vault account before preparing data');
-        await persist({...contents,preparation});setStatus('Prepared recent assigned contacts, tasks and events on this device');
+        await persist({...contents,preparation});setStatus('Prepared recent tasks and events on this device');
       })}>Prepare my recent assigned records</button>
       {contents.preparation&&<details><summary>Available records · prepared {contents.preparation.fetchedAt}</summary>
         {Date.now()-Date.parse(contents.preparation.fetchedAt)>7*86400000?<p>Snapshots expired after seven days. Reconnect and prepare again.</p>:<>
-          <h2 className="font-bold">Contacts</h2>{contents.preparation.contacts.map(c=><p key={c.id}>{c.first_name} {c.last_name} · {c.email} · {c.phone}</p>)}
-          <h2 className="font-bold">Recent tasks</h2>{contents.preparation.tasks.map(t=><p key={t.id}>{t.title} · due {t.due_date||'not set'} · {t.status}</p>)}
+          <h2 className="font-bold">Recent tasks</h2>{contents.preparation.tasks.map(t=><p key={t.id}>{t.title} · due {formatDate(t.due_date)||'not set'} · {t.status}</p>)}
           <h2 className="font-bold">Events ({contents.preparation.eventsState})</h2>{contents.preparation.events.map(e=><p key={e.id}>{e.title} · {e.address} · {e.start}</p>)}
         </>}
       </details>}

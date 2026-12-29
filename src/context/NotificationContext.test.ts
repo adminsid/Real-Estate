@@ -1,41 +1,88 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { beforeEach, expect, it, vi } from 'vitest'
 
-const state = vi.hoisted(() => ({ authenticated: false, loading: false, path: '/', effect: undefined as undefined | (() => void | (() => void)) }))
-vi.mock('react', async importOriginal => ({ ...await importOriginal<typeof import('react')>(),
-  useState: () => [[], vi.fn()],
-  useEffect: (effect: () => void | (() => void)) => { state.effect = effect },
+const state = vi.hoisted(() => ({
+  authenticated: false,
+  loading: false,
+  path: '/',
+  search: '',
+  effect: undefined as undefined | (() => void | (() => void)),
+  feed: { start: vi.fn(), dispose: vi.fn() },
 }))
-vi.mock('react-router-dom', () => ({ useLocation: () => ({ pathname: state.path }) }))
-vi.mock('./AuthContext', () => ({ useAuth: () => ({ isAuthenticated: state.authenticated, isLoading: state.loading }) }))
+vi.mock('react', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('react')>()),
+  useState: (initial: () => unknown) => [initial(), vi.fn()],
+  useRef: () => ({ current: null }),
+  useEffect: (effect: () => void | (() => void)) => {
+    state.effect = effect
+  },
+}))
+vi.mock('react-router-dom', () => ({
+  useLocation: () => ({ pathname: state.path, search: state.search }),
+}))
+vi.mock('./AuthContext', () => ({
+  useAuth: () => ({
+    isAuthenticated: state.authenticated,
+    isLoading: state.loading,
+    user: { id: 'u1', tenantId: 't1', role: 'broker' },
+  }),
+}))
+vi.mock('@/lib/notification-feed', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/notification-feed')>()),
+  createNotificationFeed: () => state.feed,
+}))
 import { NotificationProvider } from './NotificationContext'
 
-let sources: Array<{ close: ReturnType<typeof vi.fn>, onerror?: () => void }>
 beforeEach(() => {
-  vi.useFakeTimers()
-  sources = []
-  state.authenticated = false; state.loading = false; state.path = '/'
-  vi.stubGlobal('EventSource', class { close = vi.fn(); constructor() { sources.push(this) } })
+  vi.clearAllMocks()
+  state.authenticated = false
+  state.loading = false
+  state.path = '/'
+  state.search = ''
 })
-afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
-function mount() { NotificationProvider({ children: null }); return state.effect?.() }
+function mount() {
+  NotificationProvider({ children: null })
+  return state.effect?.()
+}
 
-it('does not open a notification stream while signed out at the root login screen', () => {
+it('does not load notifications while signed out or session loading', () => {
   mount()
-  expect(sources).toHaveLength(0)
-})
-it('waits until session loading completes', () => {
-  state.authenticated = true; state.loading = true
+  state.authenticated = true
+  state.loading = true
   mount()
-  expect(sources).toHaveLength(0)
+  expect(state.feed.start).not.toHaveBeenCalled()
 })
-it('cancels pending reconnects on logout or navigation cleanup', () => {
+it.each([
+  '/inventory/mls',
+  '/inventory/listings/private-id',
+  '/marketing/crm',
+  '/transactions',
+  '/hr',
+])('keeps notifications enabled on workspace page %s', (path) => {
+  state.authenticated = true
+  state.path = path
+  mount()
+  expect(state.feed.start).toHaveBeenCalledOnce()
+})
+it.each([
+  ['/public/listings/public-id', ''],
+  ['/p/property-slug', ''],
+  ['/s/share-code', ''],
+  ['/inventory/listings/public-id', '?preview=true'],
+  ['/inventory/listings/public-id', '?sharedBy=agent'],
+  ['/login', ''],
+  ['/signup', ''],
+  ['/reset-password', ''],
+])('does not load private notifications on public page %s%s', (path, search) => {
+  state.authenticated = true
+  state.path = path
+  state.search = search
+  mount()
+  expect(state.feed.start).not.toHaveBeenCalled()
+})
+it('starts the signed-in feed and disposes it when its session scope ends', () => {
   state.authenticated = true
   const cleanup = mount()
-  expect(sources).toHaveLength(1)
-  sources[0].onerror?.()
-  expect(vi.getTimerCount()).toBe(1)
+  expect(state.feed.start).toHaveBeenCalledOnce()
   cleanup?.()
-  vi.advanceTimersByTime(10000)
-  expect(sources).toHaveLength(1)
-  expect(vi.getTimerCount()).toBe(0)
+  expect(state.feed.dispose).toHaveBeenCalledOnce()
 })

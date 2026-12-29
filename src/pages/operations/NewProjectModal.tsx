@@ -1,18 +1,27 @@
 import { useOperationsDialog } from './useOperationsDialog'
 import { useState, type FormEvent } from 'react'
 import { X } from 'lucide-react'
-import { emptyWorkflow, type ProjectRecord } from '@/domain/operations'
+import {
+  emptyWorkflow,
+  type OperationsMember,
+  type ProjectRecord,
+} from '@/domain/operations'
 import { normalizeProject, operationsRequest } from './operations-api'
 import { toDateKey } from './operations-calendar'
 export function NewProjectModal({
   onClose,
   onCreated,
-  defaultOwner,
+  defaultOwnerId,
+  members,
+  prefill = {},
 }: {
   onClose: () => void
   onCreated: (p: ProjectRecord) => void
-  defaultOwner: string
+  prefill?: Partial<ProjectRecord>
+  defaultOwnerId: string
+  members: OperationsMember[]
 }) {
+  const [creationId] = useState(() => crypto.randomUUID())
   const [busy, setBusy] = useState(false),
     [error, setError] = useState('')
   const dialog = useOperationsDialog(onClose, busy)
@@ -27,10 +36,14 @@ export function NewProjectModal({
         {
           method: 'POST',
           body: JSON.stringify({
+            creation_request_id: creationId,
+            listingId: prefill.listingId || '',
+            dealId: prefill.dealId || '',
+            crmContactId: prefill.crmContactId || '',
             name: `${data.get('address')} · ${data.get('client') || 'Listing'}`,
             propertyAddress: data.get('address'),
             clientName: data.get('client'),
-            owner: data.get('owner'),
+            ownerUserId: data.get('ownerUserId'),
             signedDate: data.get('signed'),
             dueDate: data.get('launch'),
             useTemplate: data.get('template') === 'on',
@@ -68,6 +81,12 @@ export function NewProjectModal({
             <X size={18} />
           </button>
         </div>
+        {(prefill.listingId || prefill.dealId) && (
+          <p className="ops-hint">
+            The source record is connected. Confirm the responsible lead and
+            agreement details before creating the project.
+          </p>
+        )}
         <form onSubmit={(e) => void submit(e)}>
           <fieldset disabled={busy}>
             <label>
@@ -76,6 +95,7 @@ export function NewProjectModal({
                 name="address"
                 required
                 maxLength={400}
+                defaultValue={prefill.propertyAddress || ''}
                 placeholder="123 Main Street, Unit 4B"
                 autoFocus
               />
@@ -83,16 +103,26 @@ export function NewProjectModal({
             <div className="ops-form-grid">
               <label>
                 Client name
-                <input name="client" maxLength={200} />
+                <input
+                  name="client"
+                  maxLength={200}
+                  defaultValue={prefill.clientName || ''}
+                />
               </label>
               <label>
                 Project lead
-                <input
-                  name="owner"
+                <select
+                  aria-label="Project lead"
+                  name="ownerUserId"
                   required
-                  maxLength={120}
-                  defaultValue={defaultOwner}
-                />
+                  defaultValue={prefill.ownerUserId || defaultOwnerId}
+                >
+                  {members.map((member) => (
+                    <option key={member.id} value={member.id}>
+                      {member.name}
+                    </option>
+                  ))}
+                </select>
               </label>
               <label>
                 Agreement signed

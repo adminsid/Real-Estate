@@ -83,7 +83,7 @@ export function OperationsCalendar({
       </div>
       <div className="ops-calendar-legend">
         <span>● Work deadline</span>
-        <span className="ops-teal">● Content publication</span>
+        <span className="ops-accent">● Content publication</span>
         <span className="ops-gold">● Project target</span>
       </div>
       <div className="ops-calendar-scroll">

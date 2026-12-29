@@ -1,9 +1,13 @@
+import { randomUUID } from 'node:crypto'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import { VitePWA } from 'vite-plugin-pwa'
 import path from 'path'
 
+const release = { id: randomUUID(), builtAt: new Date().toISOString() }
+
 export default defineConfig({
+  define: { __APP_RELEASE_ID__: JSON.stringify(release.id) },
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),
@@ -11,8 +15,19 @@ export default defineConfig({
   },
   plugins: [
     react(),
+    {
+      name: 'workspace-release',
+      generateBundle() {
+        this.emitFile({
+          type: 'asset',
+          fileName: 'app-release.json',
+          source: JSON.stringify(release),
+        })
+      },
+    },
     VitePWA({
-      registerType: 'autoUpdate',
+      registerType: 'prompt',
+      injectRegister: false,
       includeAssets: ['favicon.ico', 'icons/*.png', 'robots.txt'],
       manifest: {
         name: 'RE Workspace',
@@ -39,6 +54,10 @@ export default defineConfig({
         ],
       },
       workbox: {
+        // Activate fresh files without navigating tabs; AppRefresh alone controls page reloads.
+        skipWaiting: true,
+        importScripts: ['release-assets-sw.js'],
+        clientsClaim: true,
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
         navigateFallbackDenylist: [/^\/api/],
         // Business data is stored only through the explicitly scoped offline vault.

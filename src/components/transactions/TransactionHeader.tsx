@@ -1,3 +1,4 @@
+import { useWorkspaceDateTime } from '@/hooks/useWorkspaceDateTime'
 import { workflowPhases } from '@/domain/workflow-template'
 import { useState, useRef, useEffect } from 'react'
 import { Link } from 'react-router-dom'
@@ -9,8 +10,11 @@ import {
 import { STATUS_SELECT_OPTIONS, getStatusBadgeClass } from '@/constants/pipeline'
 import clsx from 'clsx'
 import { DealFailureModal } from './TransactionModals'
+import { printDealOutline } from './TransactionOutlineTab'
+import { DealThumbnail } from './DealThumbnail'
 
 interface TransactionHeaderProps {
+  openOutline?: () => void
   setIsEditOpen: (open: boolean) => void
   setStageGateTarget: (stage: string | null) => void
   setEmailModalOpen: (open: boolean) => void
@@ -30,9 +34,11 @@ export function TransactionHeader({
   setSelectedRecipients,
   setIsCdaOpen,
   setIsOutlineEditOpen,
+  openOutline,
 }: TransactionHeaderProps) {
+  const { formatDate } = useWorkspaceDateTime()
   const { user } = useAuth()
-  const { data, handleUpdateDetails, handlePostOutcome } = useTransactionDetail()
+  const { data, linkedListingPhotoUrl, handleUpdateDetails, handlePostOutcome } = useTransactionDetail()
   const [exportDropdownOpen, setExportDropdownOpen] = useState(false)
   const [isFailureOpen, setIsFailureOpen] = useState(false)
   const [isUnlockModalOpen, setIsUnlockModalOpen] = useState(false)
@@ -54,11 +60,11 @@ export function TransactionHeader({
   if (closeDate) {
     const d1 = new Date(closeDate)
     d1.setFullYear(d1.getFullYear() + 3)
-    dosRetentionDate = isNaN(d1.getTime()) ? '' : d1.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+    dosRetentionDate = isNaN(d1.getTime()) ? '' : formatDate(d1)
 
     const d2 = new Date(closeDate)
     d2.setFullYear(d2.getFullYear() + 7)
-    irsRetentionDate = isNaN(d2.getTime()) ? '' : d2.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+    irsRetentionDate = isNaN(d2.getTime()) ? '' : formatDate(d2)
   }
 
   const handleBrokerUnlock = async (e: React.FormEvent) => {
@@ -236,11 +242,18 @@ export function TransactionHeader({
       <div className="mb-4 no-print">
         {/* Row 1: Back + Address + Badges + Actions */}
         <div className="flex items-start justify-between gap-4 mb-3">
-          {/* Left: Back + Address */}
+          {/* Left: Back + Thumbnail + Address */}
           <div className="flex items-start gap-3 min-w-0 flex-1">
-            <Link to="/transactions/pipeline" className="rounded-lg p-2 text-gray-400 hover:bg-white hover:text-gray-900 transition-colors shadow-sm bg-white border border-gray-200 flex-shrink-0 mt-0.5">
+            <Link to="/transactions/pipeline" className="rounded-lg p-2 text-gray-400 hover:bg-white hover:text-gray-900 transition-colors shadow-sm bg-white border border-gray-200 flex-shrink-0 mt-1">
               <ArrowLeft className="h-5 w-5" />
             </Link>
+            <DealThumbnail
+              photoUrl={linkedListingPhotoUrl}
+              alt={tx.name}
+              dealType={tx.type}
+              size="lg"
+              className="mt-0.5"
+            />
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2 flex-wrap">
                 <h1 className="text-xl font-bold text-gray-900 truncate max-w-[320px] md:max-w-[500px]" title={tx.name}>
@@ -274,11 +287,11 @@ export function TransactionHeader({
                 </select>
               </div>
               <p className="text-xs text-gray-500 mt-0.5 flex items-center gap-2">
-                <span>Created {new Date(tx.created_at || Date.now()).toLocaleDateString()}</span>
+                <span>Created {formatDate(tx.created_at || Date.now())}</span>
                 {tx.target_close_date && (
                   <>
                     <span>•</span>
-                    <span className="font-semibold text-gray-700">Target Close: {tx.target_close_date}</span>
+                    <span className="font-semibold text-gray-700">Target Close: {formatDate(tx.target_close_date)}</span>
                   </>
                 )}
               </p>
@@ -287,6 +300,7 @@ export function TransactionHeader({
 
           {/* Right: Actions */}
           <div className="flex items-center gap-2 flex-shrink-0">
+            {openOutline && <button onClick={openOutline} className="inline-flex items-center gap-1.5 text-sm font-semibold bg-ws-surface border border-ws-border-input text-ws-ink-secondary hover:bg-ws-hover px-3 py-2 rounded-ws-md cursor-pointer">Deal Outline</button>}
             {/* Export Dropdown */}
             <div className="relative" ref={exportRef}>
               <button
@@ -301,14 +315,7 @@ export function TransactionHeader({
                 <div className="absolute right-0 top-full mt-1 w-52 bg-white rounded-xl border border-gray-200 shadow-lg z-40 overflow-hidden">
                   <button
                     onClick={() => {
-                      const prevTitle = document.title;
-                      document.title = `Deal_Outline_${(tx.name || 'Transaction').replace(/\s+/g, '_')}`;
-                      document.body.classList.add('print-active-deal-sheet');
-                      window.print();
-                      setTimeout(() => {
-                        document.title = prevTitle;
-                        document.body.classList.remove('print-active-deal-sheet');
-                      }, 1000);
+                      printDealOutline(`Deal_Outline_${(tx.name || 'Transaction').replace(/\s+/g, '_')}`);
                       setExportDropdownOpen(false);
                     }}
                     className="w-full flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-gray-700 hover:bg-gray-50 text-left"
@@ -323,7 +330,7 @@ export function TransactionHeader({
                       }}
                       className="w-full flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-blue-700 hover:bg-blue-50 text-left border-t border-gray-100"
                     >
-                      <Edit3 className="h-4 w-4 text-blue-600" /> Edit Printable Deal Outline
+                      <Edit3 className="h-4 w-4 text-blue-600" /> Edit Deal Outline
                     </button>
                   )}
                   {setIsCdaOpen && (
@@ -358,7 +365,7 @@ export function TransactionHeader({
             <button
               onClick={() => setIsEditOpen(true)}
               disabled={!canEdit}
-              className="inline-flex items-center gap-1.5 text-sm font-bold bg-blue-600 hover:bg-blue-700 text-white border-0 px-4 py-2 rounded-xl shadow-sm transition-colors disabled:opacity-50 cursor-pointer"
+              className="inline-flex items-center gap-1.5 text-sm font-bold bg-ws-primary hover:bg-ws-primary-hover text-ws-primary-foreground border-0 px-4 py-2 rounded-ws-md shadow-sm transition-colors disabled:opacity-50 cursor-pointer"
             >
               <Edit3 className="h-4 w-4" /> Edit Details
             </button>
@@ -374,9 +381,9 @@ export function TransactionHeader({
               <div key={stage} className="flex items-center gap-1 flex-shrink-0">
                 <div className={clsx(
                   "flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold transition-all",
-                  isActive ? "bg-blue-600 text-white shadow-sm" :
-                  isPast ? "bg-emerald-100 text-emerald-700" :
-                  "text-gray-400"
+                  isActive ? "bg-ws-primary text-ws-primary-foreground shadow-sm" :
+                  isPast ? "bg-ws-success-soft text-ws-success" :
+                  "text-ws-ink-muted"
                 )}>
                   {isPast && <CheckCircle2 className="h-3 w-3" />}
                   {stage}

@@ -1,3 +1,4 @@
+import { useWorkspaceDateTime } from '@/hooks/useWorkspaceDateTime'
 import { useState, useEffect, useRef } from 'react'
 import { Sun, CloudSun, Cloud, CloudRain, CloudSnow, CloudLightning, Thermometer } from 'lucide-react'
 
@@ -41,6 +42,7 @@ export function saveHeaderPrefs(prefs: { enabled: boolean; timezone: string; uni
 
 // ── Component ─────────────────────────────────────────────────────────────────
 export function HeaderStatusWidget() {
+  const { formatTime, formatDate } = useWorkspaceDateTime()
   const prefs = loadPrefs()
 
   const [now, setNow] = useState(new Date())
@@ -81,20 +83,9 @@ export function HeaderStatusWidget() {
   const tz = prefs.timezone || 'America/New_York'
   const unit: 'F' | 'C' = prefs.unit || 'F'
 
-  const timeStr = new Intl.DateTimeFormat('en-US', {
-    timeZone: tz,
-    hour: 'numeric',
-    minute: '2-digit',
-    hour12: true,
-  }).format(now)
+  const timeStr = formatTime(now, tz)
 
-  const dateStr = new Intl.DateTimeFormat('en-US', {
-    timeZone: tz,
-    weekday: 'short',
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  }).format(now)
+  const dateStr = formatDate(now, tz)
 
   const tzAbbr = new Intl.DateTimeFormat('en-US', {
     timeZone: tz,

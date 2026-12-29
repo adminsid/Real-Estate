@@ -1,3 +1,5 @@
+import { useNavigate, useSearchParams } from 'react-router-dom'
+import { NEW_LISTING_PATH } from '@/domain/listingDraft'
 import { useState, useEffect } from 'react'
 import { Building2, ArrowUpRight } from 'lucide-react'
 import { Layout } from '@/components/layout/Layout'
@@ -14,6 +16,11 @@ interface CustomModuleInfo {
 
 export function InventoryPage() {
   const { branding, user, can } = useAuth()
+  const navigate = useNavigate(), [params] = useSearchParams()
+  const createIntent = params.get('action') === 'add-listing'
+  useEffect(() => {
+    if (createIntent) navigate(NEW_LISTING_PATH, { replace: true })
+  }, [createIntent, navigate])
   const customModules = branding.dashboardSettings ? JSON.parse(branding.dashboardSettings).customModules || [] : []
   const visibleCustomModules = (customModules as CustomModuleInfo[]).filter((m) => {
     if (m.category !== 'inventory' || !user) return false

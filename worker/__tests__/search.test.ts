@@ -97,7 +97,7 @@ describe('GET /api/search', () => {
 
   it('returns structured results for a valid authenticated query', async () => {
     const fetchSpy = vi.fn().mockResolvedValue(
-      new Response(JSON.stringify({ listings: [] }), {
+      new Response(JSON.stringify({ summary: 'search', listings: [] }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
       })
@@ -158,5 +158,35 @@ describe('GET /api/search', () => {
     // /api/hr/search falls into the HR block, passes auth, but fails role check
     // and never reaches a search handler. It is not a second search endpoint.
     expect(res.status).toBe(403)
+  })
+
+  it('searches Inventory by address across statuses and returns compact listing results', async () => {
+    const fetchSpy = vi.fn(async (input: string) => {
+      const target = new URL(input)
+      if (target.searchParams.get('directory') !== '1' ||
+          target.searchParams.get('summary') !== 'search' ||
+          target.searchParams.get('view') !== 'all' ||
+          target.searchParams.get('status') !== 'all' ||
+          target.searchParams.get('q') !== '23-10 31st Ave' ||
+          target.searchParams.get('limit') !== '5') return Response.json({ summary: 'search', listings: [] })
+
+      return Response.json({ summary: 'search', listings: [
+        { id: 'closed', name: 'Seller engagement', status: 'closed', data: { fullAddress: '23-10 31st Ave', city: 'Astoria' } },
+        { id: 'archive', name: 'Earlier listing', status: 'expired', isArchived: true, data: { fullAddress: '23-10 31st Ave', unitNumber: '2B' } },
+      ] })
+    })
+    globalThis.fetch = fetchSpy
+    const cookie = await createSessionCookie('u1', 't1', 'salesperson')
+    const response = await handler.fetch(
+      new Request('https://workspace.primeamericany.com/api/search?q=%2023-10%2031st%20Ave%20', { headers: { Cookie: cookie } }),
+      makeEnv(),
+      makeCtx()
+    )
+
+    expect(response.status).toBe(200)
+    expect((await response.json()).data.listings).toEqual([
+      expect.objectContaining({ id: 'closed', address: '23-10 31st Ave', status: 'closed', city: 'Astoria' }),
+      expect.objectContaining({ id: 'archive', address: '23-10 31st Ave', status: 'expired', unitNumber: '2B', isArchived: true }),
+    ])
   })
 })

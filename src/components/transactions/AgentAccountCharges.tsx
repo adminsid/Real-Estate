@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { money } from "@/domain/deal-financials";
 import { financialRequest } from "./TransactionFinancials";
 
@@ -12,10 +12,12 @@ interface Charge {
 }
 export function AgentAccountCharges({
   users,
+  initialAgent = "",
 }: {
   users: { id: string; name: string }[];
+  initialAgent?: string;
 }) {
-  const [agent, setAgent] = useState("");
+  const [agent, setAgent] = useState(initialAgent);
   const [charges, setCharges] = useState<Charge[]>([]);
   const [kind, setKind] = useState("other");
   const [amount, setAmount] = useState("");
@@ -41,6 +43,7 @@ export function AgentAccountCharges({
       setMessage(e instanceof Error ? e.message : "Unable to load account");
     }
   };
+  useEffect(() => { if (initialAgent) void load(initialAgent); }, [initialAgent]);
   const post = async (settleId?: string) => {
     setBusy(true);
     setMessage("");

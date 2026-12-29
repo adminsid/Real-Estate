@@ -1,3 +1,4 @@
+import { useWorkspaceDateTime } from '@/hooks/useWorkspaceDateTime'
 import { useState } from 'react'
 import { useAuth } from '@/context/AuthContext'
 import { useTransactionDetail } from './TransactionContext'
@@ -10,6 +11,7 @@ import confetti from 'canvas-confetti'
 import { CreateTaskModal } from './CreateTaskModal'
 
 export function TransactionTasksTab() {
+  const { formatDate } = useWorkspaceDateTime()
   const { user } = useAuth()
   const {
     data,
@@ -285,7 +287,7 @@ export function TransactionTasksTab() {
                           )}
                         </div>
                         {task.due_date ? (
-                          <span className="text-xs text-gray-400 whitespace-nowrap">Due: {task.due_date}</span>
+                          <span className="text-xs text-gray-400 whitespace-nowrap">Due: {formatDate(task.due_date)}</span>
                         ) : (
                           <span className="text-xs text-amber-600 whitespace-nowrap font-medium">Due: TBD</span>
                         )}

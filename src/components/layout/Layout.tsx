@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useCallback, useEffect } from 'react'
 import clsx from 'clsx'
 import { Sidebar } from './Sidebar'
 import { Header } from './Header'
@@ -15,6 +15,7 @@ interface LayoutProps {
 export function Layout({ children, title }: LayoutProps) {
   const { sidebarOpen, sidebarCollapsed, setSidebarOpen, primeView } = useWorkspace()
   const { user } = useAuth()
+  const closeSidebar = useCallback(() => setSidebarOpen(false), [setSidebarOpen])
 
   // Close sidebar on small screens when route changes
   useEffect(() => {
@@ -47,12 +48,12 @@ export function Layout({ children, title }: LayoutProps) {
         <div
           className={clsx(
             'fixed lg:static inset-y-0 left-0 z-50 w-64 flex-shrink-0 transition-all duration-250',
-            sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0',
+            sidebarOpen ? 'visible translate-x-0' : 'invisible -translate-x-full lg:visible lg:translate-x-0',
             sidebarCollapsed ? 'lg:w-20' : 'lg:w-64',
             'lg:flex lg:flex-col',
           )}
         >
-          <Sidebar collapsed={sidebarCollapsed} onClose={() => setSidebarOpen(false)} />
+          <Sidebar collapsed={sidebarCollapsed} onClose={closeSidebar} />
         </div>
 
         {/* ── Main area ──────────────────────────────────────────────── */}

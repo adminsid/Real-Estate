@@ -24,8 +24,8 @@ describe('public listing inquiry attribution', () => {
         all: async()=>({results:[]}),
         run: async()=>({success:true,meta:{changes:0}}),
         bind: vi.fn((...values:unknown[]) => ({
-          first: vi.fn(async()=>sql.includes('FROM listing_lead_intakes')?intake:{id:'tenant-from-inventory'}),
-          all: vi.fn(async()=>({results:[]})),
+          first: vi.fn(async()=>sql.includes('FROM listing_lead_intakes')?intake:sql.includes('SELECT email FROM users')?{email:'broker@example.com'}:sql.includes('SELECT id FROM users WHERE id=?')?{id:values[0]}:{id:'tenant-from-inventory'}),
+          all: vi.fn(async()=>({results:sql.includes('FROM users')&&values[1]==='agent-from-inventory'?[{id:'agent-from-inventory',name:'Verified Agent',email:'agent@verified.test',phone:null,license_number:null,professional_license_id:null}]:[]})),
           run: vi.fn(async()=>{
             if(sql.includes('INSERT OR IGNORE INTO listing_lead_intakes')) intake={tenant_id:values[0],id:values[1],listing_id:values[2],assigned_to:values[3],payload_json:values[4],status:'pending'}
             return {success:true,meta:{changes:1}}
@@ -37,6 +37,7 @@ describe('public listing inquiry attribution', () => {
       DB,
       INTERNAL_API_SECRET: 'internal-secret',
       INVENTORY_WORKER_URL: 'https://inventory.internal',
+      APP_BASE_URL: 'https://workspace.test',
       CRM: { fetch: crmFetch } as unknown as Fetcher,
     } as any
 

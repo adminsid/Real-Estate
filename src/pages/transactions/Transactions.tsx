@@ -1,3 +1,4 @@
+import { useWorkspaceDateTime } from '@/hooks/useWorkspaceDateTime'
 import { CloseLinkedListingPrompt, type LinkedListingClose } from '@/components/transactions/CloseLinkedListingPrompt'
 import { workflowPhases } from '@/domain/workflow-template'
 import { TransactionResults } from '@/components/transactions/TransactionResults'
@@ -9,9 +10,20 @@ import {
   CalendarDays, Check, X, Building2,
   AlertTriangle, Clock, FileText, Flag, ChevronRight,
   ArrowUpDown, ArrowUp, ArrowDown, Shield, Archive,
-  Target, TrendingUp, RefreshCw, CheckCircle2, AlertCircle
+  Target, TrendingUp, CheckCircle2, AlertCircle,
+  PanelLeftClose, PanelLeftOpen
 } from 'lucide-react'
 import { AgentFilterDropdown } from '@/components/transactions/AgentFilterDropdown'
+import { DealThumbnail } from '@/components/transactions/DealThumbnail'
+import { BoardCustomizePopover } from '@/components/transactions/BoardCustomizePopover'
+import { getListingPhotoUrls } from '@/domain/listingMedia'
+import {
+  formatCompactVolume,
+  loadBoardPreferences,
+  saveBoardPreferences,
+  sortBoardDeals,
+  type DealBoardPreferences,
+} from '@/domain/deal-board-preferences'
 
 import { Layout } from '@/components/layout/Layout'
 import { SkeletonTable } from '@/components/common/SkeletonLoader'
@@ -142,6 +154,7 @@ const BUILT_IN_VIEWS: { value: BuiltInView; label: string; icon: any }[] = [
 
 // ── Component ────────────────────────────────────────────────────────────────
 export function TransactionsPage() {
+  const { formatDate } = useWorkspaceDateTime()
   const { user } = useAuth()
   const [searchParams] = useSearchParams()
   const [linkedListingClose, setLinkedListingClose] = useState<LinkedListingClose | null>(null)
@@ -169,16 +182,40 @@ export function TransactionsPage() {
 
   const [search, setSearch] = useState(() => searchParams.get('search') || searchParams.get('q') || '')
   const [typeFilter, setTypeFilter] = useState<'all' | 'sale' | 'lease'>('all')
-  const [statusFilter, setStatusFilter] = useState<string>('all')
+  const [statusFilter, setStatusFilter] = useState<string>(() => searchParams.get('status') === 'under_contract' ? 'under_contract' : 'all')
   const [createdByFilter, setCreatedByFilter] = useState<'all' | 'me' | string>('all')
-  const [builtInView, setBuiltInView] = useState<BuiltInView>('all')
+  const [builtInView, setBuiltInView] = useState<BuiltInView>(() => searchParams.get('dashboard') === 'closing' ? 'closing_soon' : 'all')
   const [users, setUsers] = useState<UserTarget[]>([])
   const [page, setPage] = useState(1)
   const [listings, setListings] = useState<any[]>([])
-  const [isSyncingListings, setIsSyncingListings] = useState(false)
-  const [listingSyncMessage, setListingSyncMessage] = useState<string | null>(null)
+  const [boardPrefs, setBoardPrefs] = useState<DealBoardPreferences>(() =>
+    loadBoardPreferences(typeof window !== 'undefined' ? window.localStorage : null, user?.id)
+  )
   const navigate = useNavigate()
   const [pageSize] = useState(20)
+
+  useEffect(() => {
+    setBoardPrefs(loadBoardPreferences(typeof window !== 'undefined' ? window.localStorage : null, user?.id))
+  }, [user?.id])
+
+  const updateBoardPrefs = useCallback((next: DealBoardPreferences) => {
+    setBoardPrefs(next)
+    saveBoardPreferences(typeof window !== 'undefined' ? window.localStorage : null, user?.id, next)
+  }, [user?.id])
+
+  const toggleColumnCollapsed = useCallback((stageValue: string) => {
+    setBoardPrefs(prev => {
+      const isCollapsed = prev.collapsedStages.includes(stageValue)
+      const next: DealBoardPreferences = {
+        ...prev,
+        collapsedStages: isCollapsed
+          ? prev.collapsedStages.filter(s => s !== stageValue)
+          : [...prev.collapsedStages, stageValue],
+      }
+      saveBoardPreferences(typeof window !== 'undefined' ? window.localStorage : null, user?.id, next)
+      return next
+    })
+  }, [user?.id])
 
   // Sorting state for list view
   type SortField = 'name' | 'status' | 'price' | 'party_count' | 'target_close_date'
@@ -264,30 +301,6 @@ export function TransactionsPage() {
       console.error('Failed to load transactions', e)
     } finally {
       setIsLoading(false)
-    }
-  }
-
-  const syncMyListings = async () => {
-    setIsSyncingListings(true)
-    setListingSyncMessage(null)
-    try {
-      const res = await fetch('/api/transactions/sync-listings', { method: 'POST' })
-      const json = await res.json()
-      if (!res.ok || !json.success) {
-        throw new Error(json.error || 'Unable to sync listings')
-      }
-      const imported = Number(json.data?.imported || 0)
-      const skipped = Number(json.data?.skippedExisting || 0)
-      setListingSyncMessage(imported > 0
-        ? `${imported} listing${imported === 1 ? '' : 's'} added to your deals.`
-        : skipped > 0
-          ? 'Your eligible listings are already in Transactions.'
-          : 'No Inventory listings matched your account email.')
-      await fetchTransactions()
-    } catch (error) {
-      setListingSyncMessage(error instanceof Error ? error.message : 'Unable to sync listings')
-    } finally {
-      setIsSyncingListings(false)
     }
   }
 
@@ -379,10 +392,24 @@ export function TransactionsPage() {
     setBuiltInView('all')
   }
 
+  const listingById = useMemo(() => {
+    const map = new Map<string, any>()
+    for (const listing of listings) {
+      if (listing?.id) map.set(listing.id, listing)
+    }
+    return map
+  }, [listings])
+
   const getListingName = (listingId: string | null | undefined) => {
     if (!listingId) return ''
-    const listing = listings.find(l => l.id === listingId)
+    const listing = listingById.get(listingId)
     return listing?.name || listing?.address || `Listing ${listingId.slice(0, 8)}`
+  }
+
+  const getListingPhotoUrl = (listingId: string | null | undefined): string | null => {
+    if (!listingId) return null
+    const listing = listingById.get(listingId)
+    return getListingPhotoUrls(listing)[0] || null
   }
 
 
@@ -421,7 +448,7 @@ export function TransactionsPage() {
             return !t.escrow_date || !t.inspection_deadline || !t.appraisal_date
           case 'closing_soon': {
             const diffDays = getDaysUntilDate(t.target_close_date)
-            return diffDays !== null && diffDays >= 0 && diffDays <= 7
+            return diffDays !== null && diffDays >= 0 && diffDays <= (searchParams.get('dashboard') === 'closing' ? 14 : 7)
           }
           default:
             return true
@@ -430,7 +457,7 @@ export function TransactionsPage() {
     }
 
     return result
-  }, [transactions, timeHorizon, vaultYear, vaultQuarter, search, typeFilter, statusFilter, createdByFilter, builtInView, user?.id, getDealYear, getDealQuarter, currentYear])
+  }, [transactions, timeHorizon, vaultYear, vaultQuarter, search, typeFilter, statusFilter, createdByFilter, builtInView, user?.id, getDealYear, getDealQuarter, currentYear, searchParams])
 
   const sorted = useMemo(() => {
     if (!sortField) return filtered
@@ -532,6 +559,20 @@ export function TransactionsPage() {
   const activeCount = transactions.filter(t => t.status !== 'closed' && t.status !== 'cancelled' && t.status !== 'fallen_through' && t.status !== 'archived').length
   const closedYtdCount = transactions.filter(t => t.status === 'closed' && inPeriod(t.actual_close_date, reportingPeriod('ytd'))).length
   const vaultCount = transactions.filter(t => (t.status === 'closed' || t.status === 'cancelled' || t.status === 'fallen_through' || t.status === 'archived') && getDealYear(t) < currentYear).length
+
+  const activeBoardStages = useMemo(() => {
+    const activeOnly = KANBAN_STAGES.filter(stage => stage.value !== 'closed')
+    return activeOnly.filter(stage =>
+      filtered.length
+        ? filtered.some(deal => workflowPhases(deal.workflow_key).includes(stage.value))
+        : workflowPhases(typeFilter === 'lease' ? 'lease_v1' : 'sale_v1').includes(stage.value)
+    )
+  }, [filtered, typeFilter])
+
+  const visibleBoardStages = useMemo(() => {
+    const visible = activeBoardStages.filter(stage => !boardPrefs.hiddenStages.includes(stage.value))
+    return visible.length > 0 ? visible : activeBoardStages
+  }, [activeBoardStages, boardPrefs.hiddenStages])
 
   // Agent deal count map for AgentFilterDropdown
   const dealCountByAgent = useMemo(() => {
@@ -840,7 +881,7 @@ export function TransactionsPage() {
               className="rounded-xl border border-gray-200 px-3 py-2 text-xs font-semibold focus:border-blue-500 focus:outline-none bg-white text-gray-700 shadow-xs"
             >
               {BUILT_IN_VIEWS.map(v => (
-                <option key={v.value} value={v.value}>{v.label}</option>
+                <option key={v.value} value={v.value}>{v.value === 'closing_soon' && searchParams.get('dashboard') === 'closing' ? 'Closing in 14 days' : v.label}</option>
               ))}
             </select>
 
@@ -857,12 +898,12 @@ export function TransactionsPage() {
           </div>
 
           {/* Right Controls */}
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2.5 flex-wrap">
             <div className="inline-flex items-center rounded-xl border border-gray-200 bg-gray-50 p-1">
               <button
                 onClick={() => changeView('list')}
                 className={clsx(
-                  'px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors',
+                  'px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer',
                   view === 'list' ? 'bg-white text-gray-900 shadow-xs font-bold' : 'text-gray-500 hover:text-gray-700'
                 )}
               >
@@ -872,26 +913,23 @@ export function TransactionsPage() {
                 disabled={timeHorizon !== 'active'}
                 onClick={() => changeView('kanban')}
                 className={clsx(
-                  'px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors',
+                  'px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer disabled:opacity-50',
                   view === 'kanban' ? 'bg-white text-gray-900 shadow-xs font-bold' : 'text-gray-500 hover:text-gray-700'
                 )}
               >
                 Board
               </button>
             </div>
-            <button
-              type="button"
-              onClick={syncMyListings}
-              disabled={isSyncingListings}
-              className="flex items-center gap-2 rounded-xl border border-gray-200 bg-white px-3 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-60"
-              title="Add Inventory listings assigned to your account into Transactions"
-            >
-              <RefreshCw className={clsx('h-4 w-4', isSyncingListings && 'animate-spin')} />
-              Sync My Listings
-            </button>
+            {view === 'kanban' && timeHorizon === 'active' && (
+              <BoardCustomizePopover
+                stages={activeBoardStages}
+                preferences={boardPrefs}
+                onChange={updateBoardPrefs}
+              />
+            )}
             <button
               onClick={() => setIsNewModalOpen(true)}
-              className="flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2 text-sm font-bold text-white hover:bg-blue-700 shadow-sm transition-all hover:shadow"
+              className="flex items-center gap-2 rounded-ws-md bg-ws-primary px-4 py-2 text-sm font-bold text-ws-primary-foreground hover:bg-ws-primary-hover shadow-sm transition-all hover:shadow cursor-pointer"
             >
               <Plus className="h-4 w-4" />
               New Deal
@@ -899,13 +937,6 @@ export function TransactionsPage() {
           </div>
         </div>
 
-        {listingSyncMessage && (
-          <div className="mb-4 rounded-xl border border-blue-100 bg-blue-50 px-4 py-3 text-sm font-medium text-blue-800" role="status">
-            {listingSyncMessage}
-          </div>
-        )}
-
-        {/* Pipeline Content */}
         {/* Pipeline Content */}
         {isLoading ? (
           <div className="py-6 px-4">
@@ -978,27 +1009,37 @@ export function TransactionsPage() {
                           >
                             {/* Property / Deal */}
                             <td className="px-5 py-3.5">
-                              <div className="flex items-center gap-2">
-                                <span className="font-bold text-gray-900 group-hover:text-blue-600 transition-colors text-sm">{t.name}</span>
-                                <span className="text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-gray-100 text-gray-600">
-                                  {t.type}
-                                </span>
-                              </div>
-                              {t.inventory_listing_id && (
-                                <div className="mt-1">
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation()
-                                      setDrawerListingId(t.inventory_listing_id!)
-                                      setIsDrawerOpen(true)
-                                    }}
-                                    className="inline-flex items-center gap-1 text-[10px] font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 px-2 py-0.5 rounded-md border border-blue-200 transition-colors"
-                                  >
-                                    <Building2 className="h-3 w-3 text-blue-600" /> {getListingName(t.inventory_listing_id)}
-                                  </button>
+                              <div className="flex items-center gap-3 min-w-0">
+                                <DealThumbnail
+                                  photoUrl={getListingPhotoUrl(t.inventory_listing_id)}
+                                  alt={t.name}
+                                  dealType={t.type}
+                                  size="md"
+                                />
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-2">
+                                    <span className="font-bold text-gray-900 group-hover:text-blue-600 transition-colors text-sm truncate">{t.name}</span>
+                                    <span className="text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-gray-100 text-gray-600 flex-shrink-0">
+                                      {t.type}
+                                    </span>
+                                  </div>
+                                  {t.inventory_listing_id && (
+                                    <div className="mt-1">
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation()
+                                          setDrawerListingId(t.inventory_listing_id!)
+                                          setIsDrawerOpen(true)
+                                        }}
+                                        className="inline-flex items-center gap-1 text-[10px] font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 px-2 py-0.5 rounded-md border border-blue-200 transition-colors"
+                                      >
+                                        <Building2 className="h-3 w-3 text-blue-600" /> {getListingName(t.inventory_listing_id)}
+                                      </button>
+                                    </div>
+                                  )}
                                 </div>
-                              )}
+                              </div>
                             </td>
 
                             {/* Stage */}
@@ -1035,7 +1076,7 @@ export function TransactionsPage() {
                             <td className="px-4 py-3.5">
                               {t.target_close_date ? (
                                 <div>
-                                  <span className="text-xs text-gray-800 font-medium block">{t.target_close_date}</span>
+                                  <span className="text-xs text-gray-800 font-medium block">{formatDate(t.target_close_date)}</span>
                                   {daysUntilClose !== null && daysUntilClose >= 0 && daysUntilClose <= 7 && (
                                     <span className="inline-block mt-0.5 px-1.5 py-0.2 rounded text-[10px] font-bold bg-amber-100 text-amber-800">
                                       {daysUntilClose === 0 ? 'Today' : `${daysUntilClose}d left`}
@@ -1060,7 +1101,7 @@ export function TransactionsPage() {
                               <button
                                 type="button"
                                 onClick={(e) => { e.stopPropagation(); navigate(`/transactions/${t.id}`) }}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-blue-600 hover:text-blue-800 hover:bg-blue-50 rounded-lg transition-colors"
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-ws-link hover:bg-ws-hover rounded-ws-sm transition-colors"
                               >
                                 <span>Open</span>
                                 <ChevronRight className="h-3.5 w-3.5" />
@@ -1099,9 +1140,69 @@ export function TransactionsPage() {
                 </div>
               ) : (
                 <div className="p-5 bg-gray-50 flex gap-4 overflow-x-auto min-h-[520px]">
-                  {KANBAN_STAGES.filter(stage => filtered.length ? filtered.some(deal => workflowPhases(deal.workflow_key).includes(stage.value)) : workflowPhases(typeFilter === 'lease' ? 'lease_v1' : 'sale_v1').includes(stage.value)).map((col) => {
-                    const colDeals = filtered.filter(t => t.status === col.value)
+                  {visibleBoardStages.map((col) => {
+                    const colDeals = sortBoardDeals(
+                      filtered.filter(t => t.status === col.value),
+                      boardPrefs.sortBy,
+                    )
+                    const colVolume = colDeals.reduce((sum, d) => sum + (d.price || 0), 0)
                     const isColumnTarget = dragOverCol === col.value
+                    const isCollapsed = boardPrefs.collapsedStages.includes(col.value)
+                    const isCompact = boardPrefs.density === 'compact'
+                    const fields = boardPrefs.cardFields
+
+                    if (isCollapsed) {
+                      return (
+                        <div
+                          key={col.value}
+                          onDragOver={(e) => {
+                            e.preventDefault()
+                            e.dataTransfer.dropEffect = 'move'
+                            setDragOverCol(col.value)
+                          }}
+                          onDragLeave={() => {
+                            if (dragOverCol === col.value) setDragOverCol(null)
+                          }}
+                          onDrop={(e) => {
+                            e.preventDefault()
+                            setDragOverCol(null)
+                            const dealId = e.dataTransfer.getData('dealId') || draggedDealId
+                            if (dealId) {
+                              const deal = transactions.find(t => t.id === dealId)
+                              if (deal && deal.status !== col.value) {
+                                requestStageChange(deal, col.value)
+                              }
+                            }
+                            setDraggedDealId(null)
+                          }}
+                          className={clsx(
+                            'w-12 flex-none bg-white rounded-2xl border transition-all duration-200 shadow-sm py-3 px-1.5 flex flex-col items-center gap-3',
+                            isColumnTarget ? 'border-blue-500 bg-blue-50/40 ring-2 ring-blue-400/60 shadow-md' : 'border-gray-200',
+                          )}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => toggleColumnCollapsed(col.value)}
+                            title={`Expand ${col.label}`}
+                            aria-label={`Expand ${col.label} column`}
+                            className="p-1 rounded-lg text-gray-400 hover:bg-gray-100 hover:text-gray-700 cursor-pointer"
+                          >
+                            <PanelLeftOpen className="h-3.5 w-3.5" />
+                          </button>
+                          <span className={clsx('h-2 w-2 rounded-full flex-shrink-0', getStatusDotClass(col.value))} />
+                          <span className="text-[11px] font-bold px-1.5 py-0.5 bg-gray-100 text-gray-600 rounded-full">
+                            {colDeals.length}
+                          </span>
+                          <span
+                            className="text-xs font-bold text-gray-700 whitespace-nowrap select-none cursor-pointer hover:text-blue-600"
+                            style={{ writingMode: 'vertical-rl' }}
+                            onClick={() => toggleColumnCollapsed(col.value)}
+                          >
+                            {col.label}
+                          </span>
+                        </div>
+                      )
+                    }
 
                     return (
                       <div
@@ -1131,20 +1232,40 @@ export function TransactionsPage() {
                           isColumnTarget ? "border-blue-500 bg-blue-50/30 ring-2 ring-blue-400/60 shadow-lg scale-[1.01]" : "border-gray-200"
                         )}
                       >
-                        <div className="flex items-center justify-between mb-3 border-b border-gray-100 pb-2">
-                          <span className="font-bold text-gray-800 text-xs flex items-center gap-1.5">
-                            <span className={clsx("h-2 w-2 rounded-full", getStatusDotClass(col.value))} />
-                            {col.label}
-                          </span>
-                          <span className="text-[11px] font-bold px-2 py-0.5 bg-gray-100 text-gray-600 rounded-full">
-                            {colDeals.length}
-                          </span>
+                        <div className="flex items-start justify-between gap-2 mb-3 border-b border-gray-100 pb-2">
+                          <div className="min-w-0">
+                            <span className="font-bold text-gray-800 text-xs flex items-center gap-1.5">
+                              <span className={clsx("h-2 w-2 rounded-full flex-shrink-0", getStatusDotClass(col.value))} />
+                              <span className="truncate">{col.label}</span>
+                            </span>
+                            {boardPrefs.showColumnVolume && (
+                              <span className="block text-[11px] font-semibold text-gray-500 mt-0.5 pl-3.5 tabular-nums">
+                                {formatCompactVolume(colVolume)}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1 flex-shrink-0">
+                            <span className="text-[11px] font-bold px-2 py-0.5 bg-gray-100 text-gray-600 rounded-full tabular-nums">
+                              {colDeals.length}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => toggleColumnCollapsed(col.value)}
+                              title={`Collapse ${col.label}`}
+                              aria-label={`Collapse ${col.label} column`}
+                              className="p-1 rounded-lg text-gray-400 hover:bg-gray-100 hover:text-gray-700 cursor-pointer"
+                            >
+                              <PanelLeftClose className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
                         </div>
 
-                        <div className="space-y-2.5 overflow-y-auto flex-1 max-h-[600px] pr-1">
+                        <div className={clsx("overflow-y-auto flex-1 max-h-[600px] pr-1", isCompact ? "space-y-2" : "space-y-2.5")}>
                           {colDeals.map((t) => {
                             const health = computeDealHealth(t)
                             const isBeingDragged = draggedDealId === t.id
+                            const showFinancialRow = fields.price || (fields.commission && t.commission_amount !== null)
+                            const showFooterRow = fields.health || (fields.targetClose && Boolean(t.target_close_date))
 
                             return (
                               <div
@@ -1162,65 +1283,85 @@ export function TransactionsPage() {
                                 }}
                                 onClick={() => navigate(`/transactions/${t.id}`)}
                                 className={clsx(
-                                  "bg-white border rounded-xl p-3.5 shadow-2xs cursor-grab active:cursor-grabbing transition-all duration-200 group select-none hover:border-blue-300 hover:shadow-md",
+                                  "bg-white border rounded-xl shadow-2xs cursor-grab active:cursor-grabbing transition-all duration-200 group select-none hover:border-blue-300 hover:shadow-md",
+                                  isCompact ? "p-2.5" : "p-3.5",
                                   isBeingDragged ? "opacity-30 scale-95 border-blue-400 border-dashed bg-blue-50 shadow-inner" : ""
                                 )}
                               >
-                                {/* Card Header: Title & Type */}
-                                <div className="flex items-start justify-between gap-2 mb-1.5">
-                                  <p className="font-bold text-gray-900 group-hover:text-blue-600 transition-colors text-xs truncate flex-1" title={t.name}>
-                                    {t.name}
-                                  </p>
-                                  <span className="text-[9px] uppercase font-bold px-1.5 py-0.5 rounded bg-gray-100 text-gray-600 flex-shrink-0">
-                                    {t.type}
-                                  </span>
+                                {/* Card Header: Thumbnail, Title & Type */}
+                                <div className={clsx("flex items-start gap-2.5", (fields.linkedListing || showFinancialRow || showFooterRow) && (isCompact ? "mb-1" : "mb-2"))}>
+                                  {fields.thumbnail && (
+                                    <DealThumbnail
+                                      photoUrl={getListingPhotoUrl(t.inventory_listing_id)}
+                                      alt={t.name}
+                                      dealType={t.type}
+                                      size={isCompact ? 'sm' : 'md'}
+                                    />
+                                  )}
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-start justify-between gap-1.5">
+                                      <p className="font-bold text-gray-900 group-hover:text-blue-600 transition-colors text-xs leading-snug line-clamp-2" title={t.name}>
+                                        {t.name}
+                                      </p>
+                                      <span className="text-[9px] uppercase font-bold px-1.5 py-0.5 rounded bg-gray-100 text-gray-600 flex-shrink-0">
+                                        {t.type}
+                                      </span>
+                                    </div>
+                                    {/* Linked MLS Listing */}
+                                    {fields.linkedListing && t.inventory_listing_id && (
+                                      <div className="mt-1">
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation()
+                                            setDrawerListingId(t.inventory_listing_id!)
+                                            setIsDrawerOpen(true)
+                                          }}
+                                          className="inline-flex items-center gap-1 text-[10px] font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 px-1.5 py-0.5 rounded-md border border-blue-200 transition-colors max-w-full truncate"
+                                        >
+                                          <Building2 className="h-2.5 w-2.5 text-blue-600 flex-shrink-0" />
+                                          <span className="truncate">{getListingName(t.inventory_listing_id)}</span>
+                                        </button>
+                                      </div>
+                                    )}
+                                  </div>
                                 </div>
 
-                                {/* Linked MLS Listing */}
-                                {t.inventory_listing_id && (
-                                  <div className="mb-2">
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation()
-                                        setDrawerListingId(t.inventory_listing_id!)
-                                        setIsDrawerOpen(true)
-                                      }}
-                                      className="inline-flex items-center gap-1 text-[10px] font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 px-2 py-0.5 rounded-md border border-blue-200 transition-colors max-w-full truncate"
-                                    >
-                                      <Building2 className="h-3 w-3 text-blue-600 flex-shrink-0" />
-                                      <span className="truncate">{getListingName(t.inventory_listing_id)}</span>
-                                    </button>
+                                {/* Price & Commission */}
+                                {showFinancialRow && (
+                                  <div className={clsx("flex items-baseline justify-between gap-2 flex-wrap", isCompact ? "my-1" : "my-1.5")}>
+                                    {fields.price && (
+                                      <span className={clsx("font-extrabold text-gray-900 tabular-nums", isCompact ? "text-xs" : "text-sm")}>
+                                        {t.financial_price_label || 'Target'}: {t.price !== null ? `$${t.price.toLocaleString()}` : '—'}
+                                      </span>
+                                    )}
+                                    {fields.commission && t.commission_amount !== null ? (
+                                      <span className="text-[10px] text-gray-500 font-medium tabular-nums">
+                                        {user && ['admin', 'broker'].includes(user.role) ? 'PA commission' : 'My compensation'}: {user && ['admin', 'broker'].includes(user.role) ? `$${Number(t.commission_amount).toLocaleString()}` : t.my_compensation == null ? 'Pending' : `$${t.my_compensation.toLocaleString()}`}
+                                        {t.financials_state !== 'approved' ? ' · Est.' : ''}
+                                      </span>
+                                    ) : null}
                                   </div>
                                 )}
 
-                                {/* Price & Commission */}
-                                <div className="flex items-baseline justify-between my-1.5">
-                                  <span className="font-extrabold text-gray-900 text-sm">
-                                    {t.financial_price_label || 'Target'}: {t.price !== null ? `$${t.price.toLocaleString()}` : '—'}
-                                  </span>
-                                  {t.commission_amount !== null ? (
-                                    <span className="text-[10px] text-gray-500 font-medium">
-                                      {user && ['admin', 'broker'].includes(user.role) ? 'PA commission' : 'My compensation'}: {user && ['admin', 'broker'].includes(user.role) ? `$${Number(t.commission_amount).toLocaleString()}` : t.my_compensation == null ? 'Pending' : `$${t.my_compensation.toLocaleString()}`}
-                                  {t.financials_state !== 'approved' ? ' · Est.' : ''}
-                                    </span>
-                                  ) : null}
-                                </div>
-
                                 {/* Footer: Health Badge & Target Close */}
-                                <div className="flex items-center justify-between gap-1 mt-2 pt-2 border-t border-gray-100 text-[10px]">
-                                  <span className={clsx("inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium border", health.color)}>
-                                    <health.icon className="h-2.5 w-2.5" />
-                                    {health.label}
-                                  </span>
+                                {showFooterRow && (
+                                  <div className={clsx("flex items-center justify-between gap-1 border-t border-gray-100 text-[10px]", isCompact ? "mt-1.5 pt-1.5" : "mt-2 pt-2")}>
+                                    {fields.health ? (
+                                      <span className={clsx("inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium border", health.color)}>
+                                        <health.icon className="h-2.5 w-2.5" />
+                                        {health.label}
+                                      </span>
+                                    ) : <span />}
 
-                                  {t.target_close_date && (
-                                    <span className="text-gray-500 font-medium flex items-center gap-1">
-                                      <CalendarDays className="h-3 w-3 text-gray-400" />
-                                      {t.target_close_date}
-                                    </span>
-                                  )}
-                                </div>
+                                    {fields.targetClose && t.target_close_date && (
+                                      <span className="text-gray-500 font-medium flex items-center gap-1">
+                                        <CalendarDays className="h-3 w-3 text-gray-400" />
+                                        {formatDate(t.target_close_date)}
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
                               </div>
                             )
                           })}

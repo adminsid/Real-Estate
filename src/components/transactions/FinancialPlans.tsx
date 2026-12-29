@@ -15,11 +15,13 @@ interface PlanRow {
 }
 export function FinancialPlans({
   users,
+  initialAgent = "",
 }: {
   users: { id: string; name: string }[];
+  initialAgent?: string;
 }) {
   const [rows, setRows] = useState<PlanRow[]>([]);
-  const [agent, setAgent] = useState("");
+  const [agent, setAgent] = useState(initialAgent);
   const [plan, setPlan] = useState<FinancialPlan>(() =>
     planPreset("New licensee"),
   );

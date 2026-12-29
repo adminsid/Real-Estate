@@ -1,3 +1,4 @@
+import { useWorkspaceDateTime } from '@/hooks/useWorkspaceDateTime'
 import { UserAvatar } from '@/components/common/UserAvatar'
 import { useState, useRef, useEffect } from 'react'
 import { useAuth } from '@/context/AuthContext'
@@ -14,6 +15,7 @@ const BROKER_PROMPTS = [
 ]
 
 export function TransactionOutcomesTab() {
+  const { formatTime } = useWorkspaceDateTime()
   const { user } = useAuth()
   const {
     id,
@@ -177,7 +179,7 @@ export function TransactionOutcomesTab() {
                   <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold bg-gray-100 text-gray-600 border border-gray-200 shadow-2xs">
                     <span>{item.message}</span>
                     <span className="text-[9px] text-gray-400">
-                      {new Date(item.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                      {formatTime(item.created_at)}
                     </span>
                   </div>
                 </div>
@@ -205,7 +207,7 @@ export function TransactionOutcomesTab() {
                     </span>
                   )}
                   <span className="text-[10px] text-gray-400">
-                    {new Date(item.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                    {formatTime(item.created_at)}
                   </span>
                 </div>
 

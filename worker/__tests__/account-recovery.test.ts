@@ -124,6 +124,18 @@ describe('Workspace account recovery', () => {
     expect(f.sqlite.prepare('SELECT email_verified FROM users WHERE id=?').get('agent')?.email_verified).toBe(0)
   })
 
+  it('lets brokers welcome team members while blocking broker and admin targets', async () => {
+    const f = await fixture()
+    f.sqlite.exec("INSERT INTO users(id,tenant_id,email,name,role,is_active,email_verified) VALUES('broker','tenant','broker@example.com','Broker','broker',1,1)")
+    const jwt = await signJWT({ userId:'broker',tenantId:'tenant',role:'broker' },f.env.JWT_SECRET)
+    const cookie = 're_session=' + jwt
+    expect((await f.call('/api/hr/users/agent/send-welcome',{},cookie)).status).toBe(200)
+    expect(f.send).toHaveBeenCalledTimes(1)
+    expect((await f.call('/api/hr/users/admin/send-welcome',{},cookie)).status).toBe(403)
+    expect((await f.call('/api/hr/users/broker/send-welcome',{},cookie)).status).toBe(403)
+    expect(f.send).toHaveBeenCalledTimes(1)
+  })
+
   it('misconfigured welcome links fail before replacing the password', async () => {
     const f = await fixture()
     f.env.APP_BASE_URL = 'undefined'

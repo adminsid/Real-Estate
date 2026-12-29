@@ -6,12 +6,15 @@
   "description": "Globally available Real Estate Workspace — PWA built for Cloudflare",
   "scripts": {
     "dev": "vite",
-    "build": "node scripts/gen-icons.mjs && tsc && vite build",
+    "build": "node scripts/gen-icons.mjs && tsc && vite build && npm run connect:build",
     "preview": "vite preview",
+    "connect:build": "vite build --config vite.connect.config.ts && node scripts/build-connect-references.mjs",
     "lint": "eslint src --ext ts,tsx --report-unused-disable-directives --max-warnings 0",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "release:check": "node scripts/contact-pilot/release.mjs --check",
+    "deploy:workspace": "node scripts/contact-pilot/release.mjs --deploy",
     "worker:dev": "wrangler dev worker/index.ts --port 8123",
     "dev:full": "wrangler dev -c ./wrangler.toml -c ./workers/crm/wrangler.toml -c ./workers/transactions/wrangler.toml --port 8123",
     "worker:deploy": "wrangler deploy worker/index.ts --env staging",
@@ -31,9 +34,11 @@
     "kysely": "^0.29.5",
     "kysely-d1": "^0.4.0",
     "lucide-react": "^0.395.0",
+    "qrcode-generator": "^2.0.4",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-router-dom": "^6.23.1",
+    "yjs": "^13.6.33",
     "zustand": "^4.5.2"
   },
   "devDependencies": {

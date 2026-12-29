@@ -4,7 +4,7 @@ Operations is the team's execution view for an engagement. Journey retains the s
 
 ## Team experience
 
-Workspace navigation groups Projects, Deals and CMA under Operations. Deals and CMA keep their `/transactions/pipeline` and `/transactions/cma` routes and existing transaction access checks; grouping them does not grant Operations project access to assistants. The sidebar carries forward the old Deals group's expansion preference to Operations.
+Workspace navigation groups Projects, Deals and CMA under Operations. Deals and CMA keep their `/transactions/pipeline` and `/transactions/cma` routes and existing transaction access checks; Projects opens an invitation-scoped view for assistants without granting Deal or CMA permissions. The sidebar carries forward the old Deals group's expansion preference to Operations.
 
 - Projects provides searchable project cards, current phase, actual task completion, next deliverable, overdue work, a personal work queue, and a review queue.
 - A project opens to the next deliverables, MLS requirements and its own current-week agenda. Deliverables, Calendar, Assets, and Activity are views within that project. There is no separate portfolio calendar.
@@ -13,7 +13,7 @@ Workspace navigation groups Projects, Deals and CMA under Operations. Deals and 
 - Tasks have one responsible workspace user, instructions, deadline, phase, blocker, attached assets, and optional reviewer. Dependencies cannot contain cycles.
 - Work states are To do, In progress, In review, Changes requested, Approved, and Done. Required approval can be granted by the assigned reviewer or a broker/admin. Changing reviewed content or asset versions invalidates approval. Brokers/admins control required reviewers.
 - The calendar supports week/month views, clickable work and publication items, and dragging dates. Tasks with dependents open the editor so users can review affected work. Date inputs provide the equivalent action on mobile.
-- Assets accept HTTPS links and JPEG/PNG/WebP/PDF/MP4 uploads up to 20 MB. Large media and canonical property documents remain in Inventory's vault. Project files require a workspace session and tenant access.
+- Assets accept HTTPS links and JPEG/PNG/WebP/PDF/MP4 uploads up to 20 MB. Large media and canonical property documents remain in Inventory's vault. Project files require current project ownership, accepted membership or management oversight; responses are private/no-store.
 - Content placeholders store platform, caption, assets, creation deadline, publication date, scheduling link, and planned/scheduled/published state. CSV export supports transfer to the selected social scheduler.
 - Comments are append-only, server-attributed to the authenticated user, and may belong to a task. Work-status changes are preserved in Activity.
 - Project results include sold, leased, withdrawn, expired, and cancelled. Progress reflects completed deliverables; phase changes do not add arbitrary progress.
@@ -33,7 +33,9 @@ MLS dates are recorded in Project settings. Updating them recalculates open MLS 
 
 ## Access and integrity
 
-Operations currently follows its established tenant-wide collaboration access for admins, brokers, and salespersons. Assistants are not granted broad access to client projects. Assigned users and reviewers must be active members of the same tenant. Links are validated against tenant records and Inventory where configured.
+Operations uses stable owner IDs and accepted project invitations (ADR 016). Admins/brokers see all tenant projects and filter/group by lead; Ownership review shows unresolved projects. Salespersons choose My projects or Shared with me. Assistants see accepted invitations and assigned work, with no creation or review controls. Contributors cannot change settings, phase, links or review authority. Pending invitations appear in an inbox with Accept/Decline and expire after seven days. Team management supports invite, cancellation, removal and leaving; management alone transfers the lead.
+
+New assignees must be active accepted members, the lead or management. Historical unchanged assignments remain in the work record while management arranges invitations. Reviewer choices exclude assistants. Existing required-review deliverables cannot be deleted or stripped of required review by a non-management user. Project linking uses the actor's canonical module read permissions and agent scope; an invitation does not expand those permissions.
 
 Project updates use an optimistic version with a unique command ID. The version claim and all task/comment writes run in one D1 batch; dependent writes are guarded by the winning command. A conflict returns HTTP 409, leaves the other person's work intact, and preserves the local editing form until the user reloads/retries.
 
@@ -49,7 +51,7 @@ Asset-creation links open the existing Brand Hub and Inventory tools. Operations
 
 ## Release and verification
 
-Apply Operations migrations `042_operations_projects.sql` and `061_operations_workflow.sql` in order. Existing projects retain IDs, tasks, and comments; added workflow/detail fields default to empty objects. Deploy the gateway and built frontend together after `npm test`, `npm run typecheck`, `npm run build`, and a Wrangler dry run.
+Apply Operations migrations `042_operations_projects.sql`, `061_operations_workflow.sql`, `063_operations_comment_authors.sql`, and `064_operations_project_access.sql` in order. Existing projects retain IDs, tasks, and comments; added workflow/detail fields default to empty objects. Deploy the gateway and built frontend together after `npm test`, `npm run typecheck`, `npm run build`, and a Wrangler dry run.
 
 Regression coverage includes invalid calendar dates, local calendar-day keys, template date anchors and idempotent application, concurrent writes, approval forgery, review invalidation, append-only comments, unsafe URLs, cross-tenant links, and cyclic dependencies. Browser QA uses fictitious client fixtures.
 
@@ -61,8 +63,29 @@ The follow-up sprint passed 56 suites (417 tests), typecheck, build, scoped Oper
 
 The phase strip uses Pre-Listing Due Diligence, Listing Agreement Signed, Marketing, Under Contract, Closed, and Completed. Signed manual and evidence-created projects start at Listing Agreement Signed. Existing Marketing Plan and Launch phases display as Marketing; existing Closing preparation displays as Under Contract. Legacy procedure keys are retained to avoid duplicating customized deliverables. Closing preparation tasks belong to Under Contract and confirmed closing/follow-up tasks to Closed.
 
-Project settings searches tenant-scoped active CRM contacts and Deals, and Inventory listings by name/address. Inline creation uses each owning application's API; selecting a record is staged until project settings are saved. The creation button creates a real canonical record immediately, even if the settings dialog is subsequently cancelled. No linking action verifies a business event.
+Lead/management project settings searches accessible active CRM contacts and Deals, and Inventory listings by name/address, with module permissions and agent ownership enforced. Inline creation uses each owning application's API; selecting a record is staged until project settings are saved. The creation button creates a real canonical record immediately, even if the settings dialog is subsequently cancelled. No linking action verifies a business event.
 
 Selected collaborators are active workspace users, independently of deliverable assignees and reviewers. Profile photos and initials identify project collaborators, task assignees, comment authors and Deal chat participants. New comments store the authenticated user ID while existing author text is preserved for history. Legacy comments use a profile photo only when their name uniquely matches a current member.
 
 Deliverable details keeps assignment, work status and deadline prominent. Instructions, dependencies/review, files and publication details expand independently. Project assets include a generic Link type for Drive references and other HTTPS resources; editable comma-separated tags are normalized and support search and filtering. Tags organize assets and do not change their document scope or canonical ownership.
+
+
+## Ownership migration and agreement kickoff
+
+Creation records the responsible owner separately from the creator. Agents cannot nominate another owner; assistants cannot create. The management lead selector creates on behalf of an active eligible Workspace user. Agreement kickoff takes ownership from an unambiguous linked Deal; it leaves ownership unresolved if no trustworthy responsible user is available. The verifier remains the creator and never becomes the lead merely by verifying.
+
+Migration 064 preserves project work and accepts only unique eligible legacy name matches without conflicting direct/listing-linked Deal ownership. Unresolved projects remain management-only. Legacy collaborators and task assignments do not automatically grant membership. The production ownership review is in `docs/operations-project-ownership-report.md`.
+
+
+## Project access release — October 9, 2026
+
+Migration 064 was applied and Worker version `e3cc7f96-960d-4d5c-aa76-52ad1b4f7ab0` deployed with the built frontend. Validation passed: 60 Vitest suites / 463 tests; repository typecheck; changed Operations Worker module typecheck; production build; scoped Operations ESLint; Wrangler dry run; separate security review. Browser fixtures covered admin/broker agent filters, on-behalf creation, owner invitations, co-agent/assistant acceptance and work, contributor controls, removal, and desktop/mobile views. Existing record search/create/link, simplified deliverable saves, and asset tag edit/filter checks also passed.
+
+Production smoke checks returned HTTP 200 for the page and current frontend bundle, and HTTP 401 without a session for project lists/details, invitations, roster and file routes. Remote verification confirmed migration 064, Gobinda's owner ID, no unresolved projects, and Enisa's pending invitation with zero accessible projects before acceptance. No external email is sent; Enisa uses the Projects invitation inbox.
+
+
+## Connected records and live collaboration — November 5, 2026
+
+See ADR 024 and `docs/operations-connected-live-release.md`. Projects retain three primary references, with a visible card and focused management dialog. Authenticated Listing/Deal/CRM pages show only related projects available in the viewer's scope; Listing and Deal pages can start a project with accessible source references. Record links retain canonical module permissions and do not expand the project invitation. Additional people remain in Deal Contacts.
+
+Online avatars identify current viewers separately from permanent teammates. Deliverable work, comments and saved updates appear live. Task-specific commands protect competing field changes while allowing unrelated work. Descriptions and captions merge simultaneous text edits; carets appear only inside their editor on desktop. Approval remains explicit and compares the reviewed content and attachments. Reconnecting feedback preserves drafts in the open page; browser closure is not an offline save.

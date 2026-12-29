@@ -24,6 +24,7 @@ skills-lock.json
 .mls-grid-demo/
 
 # Local fixtures, generated staging assets, and per-environment credentials
+.worktrees/
 .scratch/
 .dev.vars.*
 workers/property-search/public/

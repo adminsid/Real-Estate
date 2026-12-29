@@ -1,4 +1,4 @@
-import type { Env } from '../index'
+export { validateConnections as validateOperationsLinks } from './operations-connections'
 import {
   newTask,
   PROJECT_STAGES,
@@ -123,93 +123,9 @@ export function validateOperationsComments(value: unknown): string | null {
 }
 
 export function canAccessOperationsWorkspace(role: string): boolean {
-  return ['admin', 'broker', 'salesperson'].includes(role)
+  return ['admin', 'broker', 'salesperson', 'assistant'].includes(role)
 }
 
-export async function validateOperationsLinks(
-  env: Env,
-  tenantId: string,
-  links: { dealId?: string; crmContactId?: string; listingId?: string },
-  session?: { userId: string; role: string },
-): Promise<LinkValidationError | null> {
-  if (links.dealId) {
-    if (!OPERATIONS_LINK_ID_PATTERN.test(links.dealId)) {
-      return { message: 'dealId is invalid', status: 400 }
-    }
-    const deal = await env.DB.prepare(
-      'SELECT id FROM transactions WHERE id = ? AND tenant_id = ? AND is_active = 1',
-    )
-      .bind(links.dealId, tenantId)
-      .first<{ id: string }>()
-    if (!deal) {
-      return {
-        message: 'dealId does not reference an active transaction',
-        status: 404,
-      }
-    }
-  }
-
-  if (links.crmContactId) {
-    if (!OPERATIONS_LINK_ID_PATTERN.test(links.crmContactId)) {
-      return { message: 'crmContactId is invalid', status: 400 }
-    }
-    const contact = await env.DB.prepare(
-      'SELECT id FROM contacts WHERE id = ? AND tenant_id = ? AND is_active = 1',
-    )
-      .bind(links.crmContactId, tenantId)
-      .first<{ id: string }>()
-    if (!contact) {
-      return {
-        message: 'crmContactId does not reference an active contact',
-        status: 404,
-      }
-    }
-  }
-
-  if (links.listingId) {
-    if (!OPERATIONS_LINK_ID_PATTERN.test(links.listingId)) {
-      return { message: 'listingId is invalid', status: 400 }
-    }
-
-    // Verify via inventory service when bindings are available in this environment.
-    if (env.INVENTORY_WORKER_URL && env.INTERNAL_API_SECRET && session) {
-      try {
-        const response = await fetch(
-          `${env.INVENTORY_WORKER_URL}/api/listings/${encodeURIComponent(links.listingId)}`,
-          {
-            headers: {
-              Authorization: `Bearer ${env.INTERNAL_API_SECRET}`,
-              'X-User-Id': session.userId,
-              'X-Tenant-Id': tenantId,
-              'X-User-Role': session.role,
-            },
-          },
-        )
-
-        if (response.status === 404) {
-          return {
-            message: 'listingId does not reference an accessible listing',
-            status: 404,
-          }
-        }
-
-        if (!response.ok) {
-          return {
-            message: 'Unable to verify listingId against listing service',
-            status: 503,
-          }
-        }
-      } catch {
-        return {
-          message: 'Unable to verify listingId against listing service',
-          status: 503,
-        }
-      }
-    }
-  }
-
-  return null
-}
 export function validateAssetReferences(
   value: unknown,
   assets: Array<{ id: string }>,
@@ -406,27 +322,6 @@ export function validateDetails(body: Record<string, unknown>): string | null {
         )!
       }
     }
-  }
-  return null
-}
-export async function validateAssignments(
-  env: Env,
-  tenantId: string,
-  value: unknown,
-  collaboratorIds: string[] = [],
-) {
-  const ids = new Set<string>(collaboratorIds)
-  for (const task of Array.isArray(value) ? value : [])
-    for (const key of ['ownerId', 'approverId'])
-      if (task[key]) ids.add(task[key])
-  for (const id of ids) {
-    if (!OPERATIONS_LINK_ID_PATTERN.test(id)) return 'Invalid team member'
-    const row = await env.DB.prepare(
-      "SELECT id FROM users WHERE id=? AND tenant_id=? AND is_active=1 AND role IN ('admin','broker','salesperson')",
-    )
-      .bind(id, tenantId)
-      .first()
-    if (!row) return 'Team members must be active users in this workspace'
   }
   return null
 }

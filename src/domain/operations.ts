@@ -94,7 +94,27 @@ export interface ProjectWorkflow {
   clearCooperationDueDate?: string
   originalListingDate?: string
 }
+export interface ProjectInvitation {
+  projectId: string
+  projectName: string
+  invitedBy: string
+  expiresAt: string
+  revision: number
+}
+export interface ProjectTeamMember extends OperationsMember {
+  state: 'pending' | 'accepted' | 'declined' | 'revoked' | 'expired'
+  revision: number
+}
 export interface ProjectRecord {
+  ownerUserId: string
+  createdByUserId: string
+  capabilities?: {
+    manage: boolean
+    transfer: boolean
+    delete: boolean
+    approve: boolean
+  }
+
   id: string
   version: number
   name: string
@@ -486,5 +506,33 @@ export function buildProcedure(
   }
   return generated.filter(
     (task) => !existing.some((t) => t.presetKey === task.presetKey),
+  )
+}
+
+/** Review compares the attached asset values the reviewer actually opened. */
+export function taskAssetSnapshot(
+  ids: readonly string[],
+  assets: readonly unknown[],
+) {
+  return JSON.stringify(
+    ids.map((id) => {
+      const asset = assets.find(
+        (value) =>
+          value &&
+          typeof value === 'object' &&
+          'id' in value &&
+          value.id === id,
+      ) as Partial<ProjectAsset> | undefined
+      return asset
+        ? [
+            asset.id,
+            asset.name,
+            asset.url,
+            asset.kind,
+            asset.hero,
+            Array.isArray(asset.tags) ? [...asset.tags].sort() : [],
+          ]
+        : null
+    }),
   )
 }

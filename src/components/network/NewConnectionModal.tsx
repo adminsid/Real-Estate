@@ -1,5 +1,7 @@
 import { useState, useEffect } from 'react'
 import { X, Loader2, AlertCircle } from 'lucide-react'
+import { useNavigate } from 'react-router-dom'
+import { DuplicateRecordNotice, type DuplicateMatch } from '@/components/common/DuplicateRecordNotice'
 
 interface ConnectionFormData {
   name?: string
@@ -32,6 +34,10 @@ export function NewConnectionModal({
   initialData?: ConnectionFormData
   connectionId?: string
 }) {
+  const navigate = useNavigate()
+  const [creationRequestId] = useState(() => crypto.randomUUID())
+  const [duplicateResult, setDuplicateResult] = useState<{key:string;matches:DuplicateMatch[]} | null>(null)
+  const [saveError, setSaveError] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [isUploadingPicture, setIsUploadingPicture] = useState(false)
   const [showAdvanced, setShowAdvanced] = useState(!!connectionId)
@@ -71,7 +77,7 @@ export function NewConnectionModal({
     notes: initialData?.notes || '',
     experience_rating: initialData?.experience_rating ?? null,
     experience_notes: initialData?.experience_notes || '',
-    is_private: !!initialData?.is_private,
+    is_private: initialData?.is_private === undefined ? true : !!initialData.is_private,
     business_card_key: initialData?.business_card_key || '',
     picture_url: initialData?.picture_url || '',
   })
@@ -159,22 +165,39 @@ export function NewConnectionModal({
   }
 
 
-  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
-    e.preventDefault()
+  const duplicates = duplicateResult?.key === JSON.stringify(form) ? duplicateResult.matches : []
+  const saveConnection = async (allowDuplicate = false) => {
+    if (isSubmitting) return
     setIsSubmitting(true)
+    setSaveError('')
 
     try {
       const res = await fetch(connectionId ? `/api/network/${connectionId}` : '/api/network', {
         method: connectionId ? 'PUT' : 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(form)
+        body: JSON.stringify({...form,creation_request_id:creationRequestId,allow_duplicate:allowDuplicate})
       })
-      if (res.ok) onSuccess()
-    } catch (e) {
-      console.error(e)
+      const result = await res.json()
+      if (res.ok && result.success) onSuccess()
+      else if (res.status === 409 && result.code === 'POSSIBLE_DUPLICATE') setDuplicateResult({key:JSON.stringify(form),matches:result.duplicates})
+      else setSaveError(result.error || 'Unable to save contact')
+    } catch {
+      setSaveError('Unable to save contact. Please try again.')
     } finally {
       setIsSubmitting(false)
     }
+  }
+
+  const useExistingContact = async (match: DuplicateMatch) => {
+    setIsSubmitting(true)
+    try {
+      const response = await fetch(`/api/network/${match.id}/save`,{method:'POST'})
+      if (!response.ok) throw new Error('Unable to use this contact')
+      onSuccess()
+      navigate(`/network/${match.id}`)
+    } catch {
+      setSaveError('Unable to use this contact. Please try again.')
+    } finally { setIsSubmitting(false) }
   }
 
   return (
@@ -239,8 +262,12 @@ export function NewConnectionModal({
 
 
         
-        <form onSubmit={handleSubmit} className="p-6">
+        <form onSubmit={e => { e.preventDefault(); void saveConnection() }} className="p-6">
           <div className="space-y-4">
+            {saveError ? <p role="alert" className="text-sm text-red-700">{saveError}</p> : null}
+            <DuplicateRecordNotice matches={duplicates} kind="contact" busy={isSubmitting}
+              separateLabel={isEditing ? 'Keep this contact separate and save' : undefined}
+              onSeparate={() => void saveConnection(true)} onUse={match => void useExistingContact(match)} />
             <div>
               <label className="mb-1 block text-sm font-medium text-gray-700">Name *</label>
               <input required value={form.name || ''} onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))} className="w-full rounded-lg border border-gray-300 px-4 py-2 text-sm focus:border-blue-500 focus:outline-none" />

@@ -1,328 +1,385 @@
-import { UserAvatar } from '@/components/common/UserAvatar'
-import { useMemo, useState } from 'react'
-import { Link, useLocation, useNavigate } from 'react-router-dom'
-import { ChevronDown, ChevronRight, X, LogOut, Settings } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Link, useLocation } from 'react-router-dom'
+import {
+  ArrowLeftRight,
+  BriefcaseBusiness,
+  Building2,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  CircleHelp,
+  GraduationCap,
+  LayoutDashboard,
+  LayoutGrid,
+  Megaphone,
+  Settings,
+  ShieldCheck,
+  Users,
+  X,
+  type LucideIcon,
+} from 'lucide-react'
 import clsx from 'clsx'
-import * as Icons from 'lucide-react'
-import { NAV_CATEGORIES, isCategoryVisible, isSubitemVisible } from '@/utils/constants'
+import { WORKSPACE_CATEGORIES } from '@/utils/constants'
 import { useAuth } from '@/context/AuthContext'
 import { useWorkspace } from '@/context/WorkspaceContext'
-import { ExternalAppBridgeModal } from '@/components/common/ExternalAppBridgeModal'
-import type { NavCategory } from '@/utils/constants'
+import { useAllowedApps } from '@/hooks/useAllowedApps'
+import type { NavCategory, NavItem } from '@/utils/constants/navigation'
+import { sidebarItemActive } from '@/utils/sidebarNavigation'
+import { apiFetch } from '@/utils/api'
+import { SidebarPopover } from './SidebarPopover'
 
-interface SidebarProps {
-  collapsed?: boolean
-  onClose?: () => void
+interface SidebarProps { collapsed?: boolean; onClose?: () => void }
+interface Counts { inquiries: number; approvals: number }
+interface Badge { count: number; label: string; path: string }
+const icons: Record<string, LucideIcon> = {
+  Users,
+  BriefcaseBusiness,
+  ArrowLeftRight,
+  Building2,
+  Megaphone,
+  GraduationCap,
+  ShieldCheck,
 }
+const rowClass = 'flex min-h-10 w-full items-center gap-3 rounded-xl border-l-2 px-3 py-2 text-sm font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-brand-gold'
+const selectedClass = 'border-brand-gold bg-white/15 text-white'
+const idleClass = 'border-transparent text-white/70 hover:bg-white/5 hover:text-white'
 
 export function Sidebar({ collapsed = false, onClose }: SidebarProps) {
   const location = useLocation()
-  const navigate = useNavigate()
-  const { user, branding, logout, can } = useAuth()
-  const { expandedCategories, toggleCategory, toggleSidebarCollapsed } = useWorkspace()
-  const [hoveredId, setHoveredId] = useState<string | null>(null)
-  const [bridgeTarget, setBridgeTarget] = useState<{ name: string; url: string } | null>(null)
+  const { user, branding } = useAuth()
+  const { expandedCategories, toggleCategory, expandCategory, toggleSidebarCollapsed } = useWorkspace()
+  const allowedApps = useAllowedApps()
+  const [desktop, setDesktop] = useState(() => window.matchMedia('(min-width:1024px)').matches)
+  const compact = collapsed && desktop
+  const current = location.pathname + location.search
+  const [counts, setCounts] = useState<Counts>({ inquiries: 0, approvals: 0 })
 
-  const mergedCategories = useMemo(() => {
-    type CustomModule = {
-      id: string
-      name: string
-      path: string
-      externalUrl?: string
-      status?: 'active' | 'coming_soon' | 'under_construction'
-      category: string
-      visibility?: 'all' | 'admin' | 'broker' | 'admin_broker'
-      adminOnly?: boolean
-      showInNavigation?: boolean
-    }
-
-    let customModules: CustomModule[] = []
-    try {
-      const parsed = branding.dashboardSettings ? JSON.parse(branding.dashboardSettings) : null
-      customModules = Array.isArray(parsed?.customModules) ? parsed.customModules : []
-    } catch {
-      customModules = []
-    }
-
-    const visibleNavModules = customModules.filter((m) => {
-      if (!m.showInNavigation || !user) return false
-      const visibility = m.visibility || (m.adminOnly ? 'admin' : 'all')
-      if (visibility === 'all') return true
-      if (visibility === 'admin') return user.role === 'admin'
-      if (visibility === 'broker') return user.role === 'broker'
-      if (visibility === 'admin_broker') return user.role === 'admin' || user.role === 'broker'
-      return false
-    })
-
-    return NAV_CATEGORIES.map((cat) => {
-      const builtInChildren = (cat.children || []).filter((child) => !child.externalUrl)
-      const customChildren = visibleNavModules
-        .filter((m) => m.category === cat.id)
-        .map((m) => ({
-          id: m.id,
-          label: m.name,
-          path: m.path,
-          status: m.status,
-          externalUrl: m.externalUrl,
+  // Build Sidebar categories directly from the canonical WORKSPACE_CATEGORIES + useAllowedApps()
+  // so Sidebar, Category Pages, Apps Hub, Apps Menu, and Settings → Navigation stay 100% identical.
+  const categories: NavCategory[] = useMemo(() => {
+    return WORKSPACE_CATEGORIES.map((cat) => {
+      const children: NavItem[] = allowedApps
+        .filter((app) => app.category === cat.id && app.status !== 'coming_soon')
+        .map((app) => ({
+          id: app.id,
+          label: app.name,
+          path: app.path,
+          status: app.status,
+          externalUrl: app.externalUrl,
         }))
-
       return {
-        ...cat,
-        children: [...builtInChildren, ...customChildren],
+        id: cat.id,
+        label: cat.label,
+        description: cat.description,
+        icon: cat.icon,
+        path: cat.path,
+        color: cat.color,
+        children,
       }
-    })
-  }, [branding.dashboardSettings, user])
+    }).filter((cat) => (cat.children?.length ?? 0) > 0)
+  }, [allowedApps])
 
-  async function handleLogout() {
-    await logout()
-    navigate('/login')
-  }
+  useEffect(() => {
+    const media = window.matchMedia('(min-width:1024px)')
+    const update = () => setDesktop(media.matches)
+    media.addEventListener('change', update)
+    return () => media.removeEventListener('change', update)
+  }, [])
+
+  useEffect(() => {
+    const active = categories.find(
+      (cat) =>
+        location.pathname === cat.path ||
+        (cat.children || []).some((item) => !item.externalUrl && sidebarItemActive(location.pathname, item)),
+    )
+    if (active) expandCategory(active.id)
+    if (window.innerWidth < 1024) onClose?.()
+  }, [location.pathname, location.search, categories, expandCategory, onClose])
+
+  useEffect(() => {
+    if (!user?.id) return
+    const controller = new AbortController()
+    async function refresh() {
+      try {
+        const next = await apiFetch<Counts>('/api/navigation/counts', { signal: controller.signal })
+        if (!controller.signal.aborted) setCounts(next)
+      } catch {
+        if (!controller.signal.aborted) setCounts({ inquiries: 0, approvals: 0 })
+      }
+    }
+    void refresh()
+    const refreshVisible = () => {
+      if (document.visibilityState === 'visible') void refresh()
+    }
+    const timer = window.setInterval(refreshVisible, 60000)
+    window.addEventListener('focus', refreshVisible)
+    return () => {
+      controller.abort()
+      window.clearInterval(timer)
+      window.removeEventListener('focus', refreshVisible)
+    }
+  }, [user?.id, user?.tenantId, user?.role, location.pathname, location.search])
+
+  const crmBadge: Badge = { count: counts.inquiries, label: 'New inquiries', path: '/marketing/crm?tab=inquiries&qualification=unqualified' }
+  const opsBadge: Badge = { count: counts.approvals, label: 'Awaiting your review', path: '/operations?view=review' }
 
   return (
-    <aside className="flex flex-col h-full bg-brand-navy text-white overflow-hidden">
-      {/* ── Logo / Brand ──────────────────────────────────────────────── */}
-      <div className={clsx('flex items-center justify-between border-b border-white/10', collapsed ? 'px-3 py-4 lg:justify-center' : 'px-5 py-4')}>
-        <Link to="/" className={clsx('flex items-center gap-3 min-w-0', collapsed && 'lg:gap-0')}>
-          <div className="flex-shrink-0 h-9 w-9 rounded-xl overflow-hidden bg-brand-gold flex items-center justify-center">
-            <img
-              src={branding.logoUrl || '/prime-america-seal.png'}
-              alt={branding.companyName || 'Prime America Real Estate'}
-              className="h-full w-full object-cover"
-            />
-          </div>
-          <div className={clsx('min-w-0', collapsed && 'lg:hidden')}>
-            <p className="font-bold text-sm leading-tight truncate">{branding.companyName}</p>
-            <p className="text-xs text-white/50 leading-tight">Workspace</p>
-          </div>
-        </Link>
-        <div className="flex items-center gap-1">
-          {/* Collapse Toggle (Desktop) */}
-          <button
-            onClick={toggleSidebarCollapsed}
-            className="hidden lg:flex p-1.5 rounded-lg hover:bg-white/10 transition-colors text-white/60 hover:text-white"
-            title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-          >
-            {collapsed ? <ChevronRight className="h-4 w-4" /> : <Icons.ChevronLeft className="h-4 w-4" />}
-          </button>
-          
-          {onClose && (
-            <button onClick={onClose} aria-label="Close navigation" className="p-1.5 rounded-lg hover:bg-white/10 transition-colors lg:hidden">
-              <X className="h-4 w-4" />
-            </button>
+    <aside
+      className="flex h-full flex-col overflow-hidden bg-brand-navy text-white"
+      aria-label="Workspace sidebar"
+      onClick={(event) => {
+        if (window.innerWidth < 1024 && event.target instanceof Element && event.target.closest('a')) onClose?.()
+      }}
+    >
+      <div className={clsx('flex items-center border-b border-white/10 py-4', compact ? 'flex-col gap-2 px-2' : 'justify-between px-5')}>
+        <Link to="/" aria-label={`${branding.companyName} dashboard`} className="flex min-w-0 items-center gap-3">
+          <img src={branding.logoUrl || '/prime-america-seal.png'} alt="" className="h-9 w-9 shrink-0 rounded-xl bg-brand-gold object-cover" />
+          {!compact && (
+            <div className="min-w-0">
+              <p className="truncate text-sm font-bold leading-tight">{branding.companyName}</p>
+              <p className="text-xs text-white/60">Workspace</p>
+            </div>
           )}
-        </div>
-      </div>
-
-      {/* ── Dashboard & Network links ─────────────────────────────────── */}
-      <div className="px-3 pt-4 pb-1 space-y-0.5">
-        <NavLink
-          to="/"
-          icon="LayoutDashboard"
-          label="Dashboard"
-          active={location.pathname === '/'}
-          collapsed={collapsed}
-        />
-        {(!user || user.role === 'admin' || can('network', 'read')) && (
-          <NavLink
-            to="/network"
-            icon="Network"
-            label="Network"
-            active={location.pathname.startsWith('/network')}
-            collapsed={collapsed}
-          />
+        </Link>
+        <button
+          type="button"
+          onClick={toggleSidebarCollapsed}
+          aria-label={compact ? 'Expand sidebar' : 'Collapse sidebar'}
+          title={compact ? 'Expand sidebar' : 'Collapse sidebar'}
+          className="hidden rounded-lg p-1.5 text-white/70 hover:bg-white/10 focus-visible:outline focus-visible:outline-brand-gold lg:block"
+        >
+          {compact ? <ChevronRight size={16} /> : <ChevronLeft size={16} />}
+        </button>
+        {onClose && (
+          <button type="button" onClick={onClose} aria-label="Close navigation" className="rounded-lg p-2 hover:bg-white/10 lg:hidden">
+            <X size={18} />
+          </button>
         )}
       </div>
 
-      {/* ── Categories ────────────────────────────────────────────────── */}
-      <nav className="flex-1 overflow-y-auto px-3 pb-8 space-y-0.5 scrollbar-hide">
-        {mergedCategories.filter(cat => isCategoryVisible(cat, user, can) && (cat.id !== 'transactions' || !!cat.children?.length)).map((cat) => (
-          <CategoryItem
-            key={cat.id}
-            category={cat}
-            expanded={expandedCategories.has(cat.id)}
-            onToggle={() => toggleCategory(cat.id)}
-            currentPath={location.pathname}
-            hovered={hoveredId === cat.id}
-            onHover={setHoveredId}
-            collapsed={collapsed}
+      <nav aria-label="Workspace navigation" className="flex-1 space-y-1 overflow-y-auto px-3 py-4">
+        <SidebarLink item={{ id: 'dashboard', label: 'Dashboard', path: '/' }} Icon={LayoutDashboard} current={current} compact={compact} />
+        {categories.map((category) => (
+          <SidebarSection
+            key={category.id}
+            category={category}
+            current={current}
+            compact={compact}
+            expanded={expandedCategories.has(category.id)}
+            onToggle={() => toggleCategory(category.id)}
+            badge={category.id === 'operations' ? opsBadge : category.id === 'clients' ? crmBadge : undefined}
+            childBadges={category.id === 'clients' ? { crm: crmBadge } : undefined}
           />
         ))}
+        {user && <SidebarLink item={{ id: 'apps-hub', label: 'Apps', path: '/apps' }} Icon={LayoutGrid} current={current} compact={compact} />}
       </nav>
 
-      {/* ── Bottom Actions ────────────────────────────────────────────── */}
-      <div className="border-t border-white/10 p-3 space-y-0.5">
-        {user && user.role === 'admin' && (
-          <NavLink to="/user-management" icon="Users" label="Tenant Management" active={location.pathname.startsWith('/user-management')} collapsed={collapsed} />
-        )}
-        {user && <NavLink to="/settings?tab=pilot" icon="MessageCirclePlus" label="Feedback" active={location.pathname === '/settings' && new URLSearchParams(location.search).get('tab') === 'pilot'} collapsed={collapsed} />}
-        <NavLink to="/settings" icon="Settings" label="Settings" active={location.pathname.startsWith('/settings') && new URLSearchParams(location.search).get('tab') !== 'pilot'} collapsed={collapsed} />
-      </div>
-
-      {/* ── User section ──────────────────────────────────────────────── */}
-      <div className={clsx('border-t border-white/10', collapsed ? 'p-2 lg:p-3' : 'p-4')}>
-        {user ? (
-          <div className={clsx('flex items-center', collapsed ? 'lg:flex-col lg:gap-2' : 'gap-3')}>
-            <UserAvatar name={user.name} src={user.avatarUrl} className="h-8 w-8 text-xs border border-brand-gold/30" />
-            <div className={clsx('flex-1 min-w-0', collapsed && 'lg:hidden')}>
-              <p className="text-sm font-medium truncate">{user.name}</p>
-              <p className="text-xs text-white/40 truncate capitalize">{user.role}</p>
-            </div>
-            <div className={clsx('flex gap-1', collapsed && 'lg:flex-col')}>
-              <Link to="/settings" className="p-1.5 rounded-lg hover:bg-white/10 transition-colors">
-                <Settings className="h-3.5 w-3.5 text-white/60" />
-              </Link>
-              <button onClick={handleLogout} className="p-1.5 rounded-lg hover:bg-white/10 transition-colors">
-                <LogOut className="h-3.5 w-3.5 text-white/60" />
-              </button>
-            </div>
-          </div>
-        ) : null}
-      </div>
-
-      {bridgeTarget && (
-        <ExternalAppBridgeModal
-          appName={bridgeTarget.name}
-          externalUrl={bridgeTarget.url}
-          onClose={() => setBridgeTarget(null)}
+      <nav aria-label="Help and settings" className="space-y-1 border-t border-white/10 p-3">
+        <SidebarSection
+          category={{
+            id: 'help',
+            label: 'Help',
+            icon: '',
+            path: '/settings?tab=pilot',
+            color: '',
+            children: [{ id: 'feedback', label: 'Send feedback', path: '/settings?tab=pilot' }],
+          }}
+          Icon={CircleHelp}
+          current={current}
+          compact={compact}
+          expanded={false}
+          onToggle={() => undefined}
+          alwaysPopover
         />
-      )}
+        <SidebarLink item={{ id: 'settings', label: 'Settings', path: '/settings' }} Icon={Settings} current={current} compact={compact} />
+      </nav>
     </aside>
   )
 }
 
-function NavLink({ to, icon, label, active, collapsed }: { to: string; icon: string; label: string; active: boolean; collapsed?: boolean }) {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const Icon = (Icons as Record<string, any>)[icon] as React.ComponentType<{ className?: string }>
+function ActionBadge({ badge, compact = false }: { badge?: Badge; compact?: boolean }) {
+  if (!badge || badge.count < 1) return null
   return (
     <Link
-      to={to}
-      title={label}
+      to={badge.path}
+      aria-label={`${badge.count} ${badge.label.toLowerCase()}`}
+      title={`${badge.count} ${badge.label.toLowerCase()}`}
       className={clsx(
-        'flex items-center px-3 py-2 rounded-xl text-sm font-medium transition-colors',
-        collapsed ? 'gap-0 lg:justify-center' : 'gap-3',
-        active
-          ? 'bg-white/10 text-white'
-          : 'text-white/60 hover:text-white hover:bg-white/5',
+        'absolute rounded-full bg-brand-gold px-1.5 py-0.5 text-[10px] font-bold text-gray-950 focus-visible:outline focus-visible:outline-2 focus-visible:outline-white',
+        compact ? 'right-0 top-0' : 'right-2 top-2.5',
       )}
     >
-      {Icon && <Icon className="h-4 w-4 flex-shrink-0" />}
-      <span className={clsx(collapsed && 'lg:hidden')}>{label}</span>
+      {badge.count > 99 ? '99+' : badge.count}
     </Link>
   )
 }
 
-interface CategoryItemProps {
-  category: NavCategory
-  expanded: boolean
-  onToggle: () => void
-  currentPath: string
-  hovered: boolean
-  onHover: (id: string | null) => void
-  collapsed?: boolean
+function SidebarLink({
+  item,
+  Icon,
+  current,
+  compact,
+  badge,
+}: {
+  item: NavItem
+  Icon?: LucideIcon
+  current: string
+  compact: boolean
+  badge?: Badge
+}) {
+  const active = !item.externalUrl && sidebarItemActive(current, item)
+  const content = (
+    <>
+      {Icon && <Icon size={17} className="shrink-0" aria-hidden="true" />}
+      <span className={clsx(compact ? 'sr-only' : 'truncate')}>{item.label}</span>
+      {item.externalUrl && <span className="ml-auto text-[10px] opacity-75">↗</span>}
+      {item.status === 'under_construction' && <span className="ml-auto text-[10px] text-amber-300">WIP</span>}
+      {item.status === 'coming_soon' && <span className="ml-auto text-[10px] text-white/60">Soon</span>}
+    </>
+  )
+  return (
+    <div className="relative">
+      {item.externalUrl ? (
+        <a href={item.externalUrl} target="_blank" rel="noopener noreferrer" title={item.label} className={clsx(rowClass, idleClass)}>
+          {content}
+        </a>
+      ) : (
+        <Link
+          to={item.path}
+          title={item.label}
+          aria-current={active ? 'page' : undefined}
+          className={clsx(rowClass, active ? selectedClass : idleClass, compact && 'justify-center gap-0 px-2', badge && badge.count > 0 && !compact && 'pr-12')}
+        >
+          {content}
+        </Link>
+      )}
+      <ActionBadge badge={badge} compact={compact} />
+    </div>
+  )
 }
 
-function CategoryItem({ category, expanded, onToggle, currentPath, onHover, collapsed }: CategoryItemProps) {
-  const { user, can } = useAuth()
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const Icon = (Icons as Record<string, any>)[category.icon] as React.ComponentType<{ className?: string }>
-  const visibleChildren = (category.children || []).filter(child => isSubitemVisible(child.id, category.id, user, can))
-  const isActive = currentPath.startsWith(category.path) || visibleChildren.some(child => !child.externalUrl && (currentPath === child.path || currentPath.startsWith(`${child.path}/`)))
-  const destination = category.id === 'operations' && !isSubitemVisible('operations-projects', 'operations', user, can)
-    ? visibleChildren[0]?.path || category.path : category.path
+function SidebarSection({
+  category,
+  Icon = icons[category.icon] || Building2,
+  current,
+  compact,
+  expanded,
+  onToggle,
+  badge,
+  childBadges,
+  alwaysPopover = false,
+}: {
+  category: NavCategory
+  Icon?: LucideIcon
+  current: string
+  compact: boolean
+  expanded: boolean
+  onToggle: () => void
+  badge?: Badge
+  childBadges?: Record<string, Badge>
+  alwaysPopover?: boolean
+}) {
+  const anchor = useRef<HTMLButtonElement>(null)
+  const [open, setOpen] = useState(false)
+  const close = useCallback(() => setOpen(false), [])
+  const popup = compact || alwaysPopover
+  const currentPath = current.split('?')[0]
+  const categoryPageActive = currentPath === category.path
+  const childActive = category.children?.some((item) => !item.externalUrl && sidebarItemActive(current, item))
+  const active = categoryPageActive || childActive
+  const panelId = `sidebar-section-${category.id}`
 
-  return (
-    <div>
-      <div
-        onMouseEnter={() => onHover(category.id)}
-        onMouseLeave={() => onHover(null)}
-        title={category.label}
-        className={clsx(
-          'flex items-center justify-between w-full rounded-xl transition-colors',
-          isActive
-            ? 'bg-white/10 text-white'
-            : 'text-white/60 hover:text-white hover:bg-white/5',
-        )}
-      >
-        <Link
-          to={destination}
-          className={clsx('flex items-center flex-1 px-3 py-2 text-sm font-medium', collapsed ? 'gap-0 lg:justify-center' : 'gap-3')}
-        >
-          {Icon && (
-            <Icon
-              className="h-4 w-4 flex-shrink-0"
-              // @ts-expect-error inline style
-              style={{ color: isActive ? category.color : undefined }}
-            />
-          )}
-          <span className={clsx('truncate', collapsed && 'lg:hidden')}>{category.label}</span>
-        </Link>
-        {!collapsed && category.children && category.children.length > 0 && (
+  useEffect(() => {
+    setOpen(false)
+  }, [current, compact])
+
+  const children = (
+    <ul className="space-y-1">
+      {popup && !alwaysPopover && (
+        <li>
+          <Link to={category.path} className={clsx(rowClass, categoryPageActive ? selectedClass : idleClass)}>
+            <span className="truncate font-semibold">All {category.label}</span>
+          </Link>
+        </li>
+      )}
+      {category.children?.map((item) => (
+        <li key={item.id}>
+          <SidebarLink item={item} current={current} compact={false} badge={childBadges?.[item.id]} />
+        </li>
+      ))}
+    </ul>
+  )
+
+  if (popup) {
+    return (
+      <div>
+        <div className="relative">
           <button
+            ref={anchor}
             type="button"
-            onClick={(e) => {
-              e.preventDefault()
-              e.stopPropagation()
-              onToggle()
-            }}
-            aria-label={expanded ? `Collapse ${category.label}` : `Expand ${category.label}`}
-            aria-expanded={expanded}
-            className="p-2 mr-1 rounded-lg hover:bg-white/10 text-white/40 hover:text-white transition-colors"
+            aria-label={category.label}
+            title={category.label}
+            aria-expanded={open}
+            aria-controls={panelId}
+            onClick={() => setOpen((value) => !value)}
+            className={clsx(rowClass, active ? selectedClass : idleClass, compact && 'justify-center gap-0 px-2')}
           >
-            {expanded ? (
-              <ChevronDown className="h-4 w-4" />
-            ) : (
-              <ChevronRight className="h-4 w-4" />
-            )}
+            <Icon size={17} className="shrink-0" style={{ color: active ? category.color || undefined : undefined }} aria-hidden="true" />
+            <span className={clsx(compact ? 'sr-only' : 'min-w-0 flex-1 truncate text-left')}>{category.label}</span>
+            {!compact && <ChevronRight size={14} />}
           </button>
+          <ActionBadge badge={badge} compact={compact} />
+        </div>
+        {open && (
+          <SidebarPopover id={panelId} label={category.label} anchor={anchor} onClose={close}>
+            {children}
+          </SidebarPopover>
         )}
       </div>
+    )
+  }
 
-      {/* Sub-items */}
-      {!collapsed && expanded && category.children && (
-        <div className="ml-4 mt-0.5 space-y-0.5 border-l border-white/10 pl-3">
-          {category.children.filter(child => isSubitemVisible(child.id, category.id, user, can)).map((child) => {
-            const active = currentPath === child.path
-            const classNames = clsx(
-              'flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer',
-              active
-                ? 'text-brand-gold bg-white/5'
-                : 'text-white/50 hover:text-white hover:bg-white/5',
-            )
-
-            if (child.externalUrl) {
-              return (
-                <button
-                  key={child.id}
-                  type="button"
-                  onClick={() => window.open(child.externalUrl!, '_blank', 'noopener,noreferrer')}
-                  className={classNames}
-                >
-                  <span className="truncate">{child.label}</span>
-                  <span className="flex items-center gap-1 text-[9px] font-bold text-amber-400 bg-amber-400/10 px-1 py-0.5 rounded border border-amber-400/20">
-                    EXT <Icons.ExternalLink className="h-2.5 w-2.5" />
-                  </span>
-                </button>
-              )
-            }
-
-            return (
-              <Link
-                key={child.id}
-                to={child.path}
-                className={classNames}
-              >
-                <span className="truncate">{child.label}</span>
-                {child.status === 'under_construction' && (
-                  <span className="flex-shrink-0 text-[10px] bg-amber-400/20 text-amber-400 rounded px-1">WIP</span>
-                )}
-                {child.status === 'coming_soon' && (
-                  <span className="flex-shrink-0 text-[10px] bg-purple-400/20 text-purple-400 rounded px-1">Soon</span>
-                )}
-              </Link>
-            )
-          })}
-        </div>
-      )}
+  // Expanded desktop sidebar: Category label navigates directly to its standardized Category Hub page,
+  // while the chevron toggles the inline child apps list.
+  return (
+    <div>
+      <div className={clsx('relative flex items-center rounded-xl border-l-2 transition-colors', active ? selectedClass : idleClass)}>
+        <Link
+          to={category.path}
+          title={`Open ${category.label} hub`}
+          aria-current={categoryPageActive ? 'page' : undefined}
+          className={clsx(
+            'flex min-h-10 min-w-0 flex-1 items-center gap-3 px-3 py-2 text-sm font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-brand-gold',
+            badge && badge.count > 0 && 'pr-8',
+          )}
+        >
+          <Icon size={17} className="shrink-0" style={{ color: active ? category.color || undefined : undefined }} aria-hidden="true" />
+          <span className="min-w-0 flex-1 truncate text-left">{category.label}</span>
+        </Link>
+        {badge && badge.count > 0 && (
+          <Link
+            to={badge.path}
+            aria-label={`${badge.count} ${badge.label.toLowerCase()}`}
+            title={`${badge.count} ${badge.label.toLowerCase()}`}
+            className="mr-1 rounded-full bg-brand-gold px-1.5 py-0.5 text-[10px] font-bold text-gray-950"
+          >
+            {badge.count > 99 ? '99+' : badge.count}
+          </Link>
+        )}
+        <button
+          type="button"
+          aria-label={`Toggle ${category.label} apps`}
+          aria-expanded={expanded}
+          aria-controls={panelId}
+          onClick={onToggle}
+          className="mr-1.5 rounded-lg p-1.5 text-white/70 hover:bg-white/10 hover:text-white focus-visible:outline focus-visible:outline-brand-gold"
+        >
+          {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+        </button>
+      </div>
+      <div id={panelId} hidden={!expanded} className="ml-4 mt-1 border-l border-white/15 pl-2">
+        {children}
+      </div>
     </div>
   )
 }

@@ -17,12 +17,12 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
           'inline-flex items-center justify-center font-semibold rounded-xl transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed',
           {
             // Variants
-            'bg-brand-navy text-white hover:bg-brand-navy-light focus-visible:ring-brand-navy': variant === 'primary',
-            'bg-white text-gray-700 border border-gray-200 hover:bg-gray-50 focus-visible:ring-gray-500': variant === 'secondary',
-            'bg-red-600 text-white hover:bg-red-700 focus-visible:ring-red-600': variant === 'danger',
-            'bg-amber-500 text-white hover:bg-amber-600 focus-visible:ring-amber-500': variant === 'warning',
-            'bg-emerald-600 text-white hover:bg-emerald-700 focus-visible:ring-emerald-600': variant === 'success',
-            'text-gray-600 hover:bg-gray-50 focus-visible:ring-gray-500': variant === 'ghost',
+            'bg-ws-primary text-ws-primary-foreground hover:bg-ws-primary-hover focus-visible:ring-ws-ring': variant === 'primary',
+            'bg-ws-surface text-ws-ink-secondary border border-ws-border-input hover:bg-ws-hover focus-visible:ring-ws-ring': variant === 'secondary',
+            'bg-ws-danger text-white hover:opacity-90 focus-visible:ring-ws-danger': variant === 'danger',
+            'bg-amber-500 text-white hover:bg-amber-600 focus-visible:ring-ws-ring': variant === 'warning',
+            'bg-ws-success text-white hover:opacity-90 focus-visible:ring-ws-success': variant === 'success',
+            'text-ws-ink-muted hover:bg-ws-hover focus-visible:ring-ws-ring': variant === 'ghost',
             // Sizes
             'px-3 py-1.5 text-xs': size === 'sm',
             'px-4 py-2.5 text-sm shadow-sm': size === 'md',
@@ -51,7 +51,7 @@ export function Card({ className, hoverable, children, ...props }: CardProps) {
   return (
     <div
       className={clsx(
-        'bg-white rounded-2xl border border-gray-100 p-6 shadow-sm',
+        'bg-ws-surface rounded-ws-lg border border-ws-border p-6 shadow-sm',
         hoverable && 'hover:shadow-md transition-shadow duration-200',
         className
       )}
@@ -104,8 +104,8 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
         <input
           ref={ref}
           className={clsx(
-            'w-full rounded-xl border border-gray-200 px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-brand-navy focus:border-transparent transition-all disabled:opacity-50 disabled:bg-gray-50',
-            error && 'border-red-300 focus:ring-red-500',
+            'w-full rounded-ws-sm border border-ws-border-input bg-ws-surface text-ws-ink px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-ws-ring focus:border-transparent transition-all disabled:opacity-50 disabled:bg-ws-subtle',
+            error && 'border-red-300 focus:ring-ws-danger',
             className
           )}
           {...props}

@@ -1,6 +1,11 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Plus, Search, X } from 'lucide-react'
+import {
+  listingDraftPayload,
+  listingCreateError,
+  LISTING_DRAFT_PROPERTY_TYPES,
+} from '@/domain/listingDraft'
 import { operationsRequest } from './operations-api'
 
 type RecordOption = { id: string; label: string; detail: string }
@@ -13,23 +18,31 @@ const routes = {
 }
 export function WorkspaceRecordPicker({
   kind,
+  projectId,
   value,
   onChange,
   address,
   clientName,
   onBusy,
+  ownerUserId,
+  ownerName,
 }: {
+  ownerUserId?: string
+  ownerName?: string
   kind: RecordKind
+  projectId: string
   value: string
   onChange: (id: string) => void
   address: string
   clientName: string
   onBusy: (busy: boolean) => void
 }) {
+  const [creationId] = useState(() => crypto.randomUUID())
   const [query, setQuery] = useState(''),
     [results, setResults] = useState<RecordOption[]>([])
   const [selected, setSelected] = useState<RecordOption | null>(null),
     [loading, setLoading] = useState(false)
+  const submitting = useRef(false)
   const [creating, setCreating] = useState(false),
     [saving, setSaving] = useState(false),
     [error, setError] = useState('')
@@ -47,7 +60,7 @@ export function WorkspaceRecordPicker({
       return
     }
     void operationsRequest<{ records: RecordOption[] }>(
-      `/records?type=${kind}&id=${encodeURIComponent(value)}`,
+      `/records?projectId=${encodeURIComponent(projectId)}&type=${kind}&id=${encodeURIComponent(value)}`,
       { signal: controller.signal },
     )
       .then((data) => setSelected(data.records[0] || null))
@@ -55,7 +68,7 @@ export function WorkspaceRecordPicker({
         if (!controller.signal.aborted) setError(e.message)
       })
     return () => controller.abort()
-  }, [kind, value])
+  }, [kind, projectId, value])
   useEffect(() => {
     const controller = new AbortController()
     setResults([])
@@ -66,7 +79,7 @@ export function WorkspaceRecordPicker({
     setLoading(true)
     const timer = setTimeout(() => {
       void operationsRequest<{ records: RecordOption[] }>(
-        `/records?type=${kind}&q=${encodeURIComponent(query.trim())}`,
+        `/records?projectId=${encodeURIComponent(projectId)}&type=${kind}&q=${encodeURIComponent(query.trim())}`,
         { signal: controller.signal },
       )
         .then((data) => {
@@ -84,13 +97,10 @@ export function WorkspaceRecordPicker({
       clearTimeout(timer)
       controller.abort()
     }
-  }, [kind, query])
+  }, [kind, projectId, query])
   async function create() {
-    if (
-      !name.trim() ||
-      (kind === 'contact' && !lastName.trim()) ||
-      (kind === 'listing' && (!city.trim() || !zip.trim()))
-    ) {
+    if (submitting.current) return
+    if (!name.trim() || (kind === 'contact' && !lastName.trim())) {
       setError('Complete the required fields before creating the record.')
       return
     }
@@ -102,6 +112,7 @@ export function WorkspaceRecordPicker({
       setError('Enter a valid email address.')
       return
     }
+    submitting.current = true
     setSaving(true)
     onBusy(true)
     setError('')
@@ -109,6 +120,7 @@ export function WorkspaceRecordPicker({
       const payload =
         kind === 'contact'
           ? {
+              assignedTo: ownerUserId,
               firstName: name.trim(),
               lastName: lastName.trim(),
               email: email.trim() || undefined,
@@ -117,18 +129,26 @@ export function WorkspaceRecordPicker({
               address,
             }
           : kind === 'deal'
-            ? { name: name.trim(), type: dealType, parties: [] }
-            : {
+            ? {
                 name: name.trim(),
-                propertyType,
-                data: {
-                  propertyType,
-                  streetAddress: name.trim(),
-                  city: city.trim(),
-                  stateOrProvince: 'NY',
-                  postalCode: zip.trim(),
-                },
+                type: dealType,
+                parties: [],
+                assignedTo: ownerUserId,
+                creation_request_id: creationId,
               }
+            : listingDraftPayload({
+                address: name,
+                propertyType,
+                city,
+                zip,
+                state: 'NY',
+              })
+      if (kind === 'listing' && 'data' in payload) {
+        Object.assign(payload.data, {
+          listAgentUserId: ownerUserId || '',
+          listAgentFullName: ownerName || '',
+        })
+      }
       const response = await fetch(
         kind === 'contact'
           ? '/api/contacts'
@@ -144,7 +164,11 @@ export function WorkspaceRecordPicker({
       )
       const json = await response.json()
       if (!response.ok || json.success === false)
-        throw new Error(json.error || 'Unable to create the record')
+        throw new Error(
+          kind === 'listing'
+            ? listingCreateError(json)
+            : json.error || 'Unable to create the record',
+        )
       const id = json.data?.contact?.id || json.data?.id || json.id
       if (!id)
         throw new Error(
@@ -165,6 +189,7 @@ export function WorkspaceRecordPicker({
     } catch (e) {
       setError((e as Error).message)
     } finally {
+      submitting.current = false
       setSaving(false)
       onBusy(false)
     }
@@ -246,6 +271,12 @@ export function WorkspaceRecordPicker({
       </button>
       {creating && (
         <div className="ops-record-create">
+          {ownerName && (
+            <p className="ops-hint">
+              Responsible agent: {ownerName}. New records keep their own
+              permissions.
+            </p>
+          )}
           <label>
             {kind === 'contact'
               ? 'First name'
@@ -286,29 +317,25 @@ export function WorkspaceRecordPicker({
                   value={propertyType}
                   onChange={(e) => setPropertyType(e.target.value)}
                 >
-                  {[
-                    'Residential',
-                    'Residential Income',
-                    'Rental',
-                    'Commercial Sale',
-                    'Commercial Lease',
-                    'Land',
-                    'Business Opportunity',
-                  ].map((type) => (
+                  {LISTING_DRAFT_PROPERTY_TYPES.map((type) => (
                     <option key={type}>{type}</option>
                   ))}
                 </select>
               </label>
+              <p>
+                Enter the address manually. Public-record lookup is optional
+                after saving.
+              </p>
               <div className="ops-form-grid">
                 <label>
-                  City
+                  City (optional)
                   <input
                     value={city}
                     onChange={(e) => setCity(e.target.value)}
                   />
                 </label>
                 <label>
-                  ZIP
+                  ZIP (optional)
                   <input
                     value={zip}
                     onChange={(e) => setZip(e.target.value)}

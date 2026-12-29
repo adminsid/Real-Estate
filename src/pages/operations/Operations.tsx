@@ -1,3 +1,8 @@
+import { useWorkspaceDateTime } from '@/hooks/useWorkspaceDateTime'
+import { ProjectConnections } from './ProjectConnections'
+import { LiveProjectPresence } from './LiveProjectPresence'
+import { useProjectLive, type LivePeer } from './useProjectLive'
+import { ProjectTeam } from './ProjectTeam'
 import { MemberIdentity } from './MemberIdentity'
 import { AssetsPanel } from './AssetsPanel'
 import { NewProjectModal } from './NewProjectModal'
@@ -26,7 +31,9 @@ import {
   STATUS_LABELS,
   taskBlocker,
   type OperationsMember,
+  type ProjectInvitation,
   type ProjectRecord,
+  type ProjectAsset,
   type ProjectStage,
   type ProjectTask,
 } from '@/domain/operations'
@@ -37,6 +44,12 @@ import {
   loadProject,
   loadProjects,
   saveProject,
+  saveTask,
+  removeTask,
+  appendComment,
+  normalizeProject,
+  OperationsError,
+  operationsRequest,
 } from './operations-api'
 import { OperationsCalendar } from './OperationsCalendar'
 import { TaskDrawer, ProjectSettings } from './ProjectTools'
@@ -64,29 +77,129 @@ function Progress({ project }: { project: ProjectRecord }) {
   )
 }
 export function OperationsPage() {
+  const { formatDate } = useWorkspaceDateTime()
   const { user } = useAuth()
   const navigate = useNavigate()
+  const [sourceParams, setSourceParams] = useSearchParams()
+  const [prefill, setPrefill] = useState<Partial<ProjectRecord>>({})
+  const management = ['admin', 'broker'].includes(user?.role || '')
+  const assistant = user?.role === 'assistant'
+  const [searchParams, setSearchParams] = useSearchParams()
+  const view =
+    !assistant && searchParams.get('view') === 'review'
+      ? 'review'
+      : searchParams.get('view') === 'mine'
+        ? 'mine'
+        : 'projects'
+  const reviewRequested = view === 'review'
+  const [agentId, setAgentId] = useState(''),
+    [scope, setScope] = useState(
+      user?.role === 'salesperson' && !reviewRequested ? 'mine' : 'all',
+    )
+  const [groupByAgent, setGroupByAgent] = useState(false)
+  const [members, setMembers] = useState<OperationsMember[]>([]),
+    [invitations, setInvitations] = useState<ProjectInvitation[]>([])
+  const [invitationBusy, setInvitationBusy] = useState(false)
   const [projects, setProjects] = useState<ProjectRecord[]>([]),
     [loading, setLoading] = useState(true),
     [error, setError] = useState('')
   const [showNew, setShowNew] = useState(false),
     [filter, setFilter] = useState('active'),
-    [query, setQuery] = useState(''),
-    [view, setView] = useState<'projects' | 'mine' | 'review'>('projects')
+    [query, setQuery] = useState('')
+  function setView(next: 'projects' | 'mine' | 'review') {
+    setSearchParams((current) => {
+      const params = new URLSearchParams(current)
+      if (next === 'projects') params.delete('view')
+      else params.set('view', next)
+      return params
+    })
+  }
+  useEffect(() => {
+    if (reviewRequested) {
+      setScope('all')
+      setAgentId('')
+    }
+  }, [reviewRequested])
   const reload = useCallback(async () => {
     setError('')
     setLoading(true)
     try {
-      setProjects(await loadProjects())
+      const [projects, members, invitations] = await Promise.all([
+        loadProjects({ agentId, scope }),
+        loadMembers(),
+        operationsRequest<ProjectInvitation[]>('/invitations'),
+      ])
+      setProjects(projects)
+      setMembers(members)
+      setInvitations(invitations)
     } catch (e) {
       setError((e as Error).message)
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [agentId, scope])
   useEffect(() => {
     void reload()
   }, [reload])
+  async function respond(
+    invitation: ProjectInvitation,
+    action: 'accept' | 'decline',
+  ) {
+    setInvitationBusy(true)
+    setError('')
+    try {
+      await operationsRequest(
+        `/projects/${encodeURIComponent(invitation.projectId)}/team/${action}`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ revision: invitation.revision }),
+        },
+      )
+      if (
+        action === 'accept' &&
+        !management &&
+        !assistant &&
+        scope !== 'shared'
+      )
+        setScope('shared')
+      else await reload()
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setInvitationBusy(false)
+    }
+  }
+  useEffect(() => {
+    const type = sourceParams.get('sourceType'),
+      id = sourceParams.get('sourceId')
+    if (!type || !id) return
+    const controller = new AbortController()
+    void operationsRequest<{ prefill: Partial<ProjectRecord> }>(
+      `/source?type=${encodeURIComponent(type)}&id=${encodeURIComponent(id)}`,
+      { signal: controller.signal },
+    )
+      .then((value) => {
+        setPrefill(value.prefill)
+        setShowNew(true)
+      })
+      .catch((e) => {
+        if (!controller.signal.aborted) setError(e.message)
+      })
+    return () => controller.abort()
+  }, [sourceParams])
+  const closeNew = () => {
+    setShowNew(false)
+    setPrefill({})
+    setSourceParams(
+      (previous) => {
+        const next = new URLSearchParams(previous)
+        next.delete('sourceType')
+        next.delete('sourceId')
+        return next
+      },
+      { replace: true },
+    )
+  }
   const today = toDateKey(new Date())
   const active = projects.filter(
     (p) => !['Complete', 'Paused'].includes(p.status),
@@ -97,7 +210,11 @@ export function OperationsPage() {
       .map((task) => ({ project, task })),
   )
   const overdue = openTasks.filter(({ task }) => isOverdue(task, today))
-  const reviews = openTasks.filter(({ task }) => task.status === 'in_review')
+  const reviews = openTasks.filter(
+    ({ task }) =>
+      task.status === 'in_review' &&
+      (management || task.approverId === user?.id),
+  )
   const mine = openTasks
     .filter(
       ({ task }) =>
@@ -117,15 +234,115 @@ export function OperationsPage() {
         .toLowerCase()
         .includes(query.toLowerCase()),
   )
+  const arranged = groupByAgent
+    ? [...visible].sort(
+        (a, b) =>
+          (a.owner || '').localeCompare(b.owner || '') ||
+          a.name.localeCompare(b.name),
+      )
+    : visible
   return (
     <Layout title="Operations">
       <div className="ops">
         <header className="ops-actions end">
-          <button className="ops-primary" onClick={() => setShowNew(true)}>
-            <Plus size={17} /> New project
-          </button>
+          {!assistant && (
+            <button className="ops-primary" onClick={() => setShowNew(true)}>
+              <Plus size={17} /> New project
+            </button>
+          )}
         </header>
         <ErrorNotice error={error} retry={() => void reload()} />
+        {invitations.length > 0 && (
+          <section
+            className="ops-panel ops-invitations"
+            aria-label="Project invitations"
+          >
+            <h2>
+              Project invitations <small>{invitations.length}</small>
+            </h2>
+            {invitations.map((invitation) => (
+              <div className="ops-team-row" key={invitation.projectId}>
+                <div>
+                  <strong>{invitation.projectName}</strong>
+                  <p className="ops-hint">
+                    Invited by {invitation.invitedBy} · expires{' '}
+                    {formatDate(invitation.expiresAt)}
+                  </p>
+                </div>
+                <button
+                  className="ops-primary"
+                  disabled={invitationBusy}
+                  onClick={() => void respond(invitation, 'accept')}
+                >
+                  Accept invitation
+                </button>
+                <button
+                  disabled={invitationBusy}
+                  onClick={() => void respond(invitation, 'decline')}
+                >
+                  Decline
+                </button>
+              </div>
+            ))}
+          </section>
+        )}
+        <div className="ops-actions ops-portfolio-scope">
+          {management ? (
+            <>
+              <label>
+                Project lead
+                <select
+                  aria-label="Filter by agent"
+                  value={agentId}
+                  onChange={(e) => setAgentId(e.target.value)}
+                >
+                  <option value="">All agents</option>
+                  {members.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="ops-check">
+                <input
+                  type="checkbox"
+                  checked={groupByAgent}
+                  onChange={(e) => setGroupByAgent(e.target.checked)}
+                />
+                Group by agent
+              </label>
+              <button
+                className={scope === 'unresolved' ? 'ops-primary' : ''}
+                onClick={() => {
+                  setAgentId('')
+                  setScope(scope === 'unresolved' ? 'all' : 'unresolved')
+                }}
+              >
+                Ownership review
+              </button>
+            </>
+          ) : assistant ? (
+            <span className="ops-hint">
+              Invited projects · access starts after acceptance
+            </span>
+          ) : (
+            <div className="ops-tabs inline">
+              <button
+                className={scope === 'mine' ? 'active' : ''}
+                onClick={() => setScope('mine')}
+              >
+                My projects
+              </button>
+              <button
+                className={scope === 'shared' ? 'active' : ''}
+                onClick={() => setScope('shared')}
+              >
+                Shared with me
+              </button>
+            </div>
+          )}
+        </div>
         <div className="ops-metrics">
           <div>
             <ClipboardList />
@@ -157,7 +374,13 @@ export function OperationsPage() {
                 className={view === 'projects' ? 'active' : ''}
                 onClick={() => setView('projects')}
               >
-                All projects
+                {assistant
+                  ? 'Invited projects'
+                  : management
+                    ? 'Projects'
+                    : scope === 'mine'
+                      ? 'My projects'
+                      : 'Shared projects'}
               </button>
               <button
                 className={view === 'mine' ? 'active' : ''}
@@ -165,12 +388,14 @@ export function OperationsPage() {
               >
                 My work <small>{mine.length}</small>
               </button>
-              <button
-                className={view === 'review' ? 'active' : ''}
-                onClick={() => setView('review')}
-              >
-                Review queue <small>{reviews.length}</small>
-              </button>
+              {!assistant && (
+                <button
+                  className={view === 'review' ? 'active' : ''}
+                  onClick={() => setView('review')}
+                >
+                  Review queue <small>{reviews.length}</small>
+                </button>
+              )}
             </div>
             {view === 'projects' && (
               <div className="ops-actions">
@@ -201,7 +426,7 @@ export function OperationsPage() {
             <p className="ops-empty">Loading projects…</p>
           ) : view === 'projects' ? (
             <div className="ops-project-grid">
-              {visible.map((project) => {
+              {arranged.map((project, index) => {
                 const blockers = project.tasks.filter((t) =>
                   taskBlocker(t, project.tasks),
                 ).length
@@ -214,53 +439,73 @@ export function OperationsPage() {
                     (a.dueDate || '9999').localeCompare(b.dueDate || '9999'),
                   )[0]
                 return (
-                  <Link
-                    key={project.id}
-                    className="ops-project-card"
-                    to={`/operations/projects/${project.id}`}
-                  >
-                    <div className="ops-card-top">
-                      <span className="ops-pill">{project.currentStage}</span>
-                      <ArrowUpRight size={18} />
-                    </div>
-                    <h2>{project.propertyAddress || project.name}</h2>
-                    <p>
-                      {project.clientName || 'Client not linked'} ·{' '}
-                      {project.owner || 'Unassigned lead'}
-                    </p>
-                    <Progress project={project} />
-                    <div className="ops-card-next">
-                      <small>NEXT DELIVERABLE</small>
-                      <strong>
-                        {next?.title || 'All deliverables complete'}
-                      </strong>
-                      <span>
-                        {next?.dueDate
-                          ? dateOnly(next.dueDate)
-                          : 'No deadline set'}
-                      </span>
-                    </div>
-                    <div className="ops-card-footer">
-                      <span>{project.status}</span>
-                      {late > 0 && (
-                        <span className="ops-danger">{late} overdue</span>
+                  <div className="ops-project-group-item" key={project.id}>
+                    {groupByAgent &&
+                      (index === 0 ||
+                        arranged[index - 1].ownerUserId !==
+                          project.ownerUserId) && (
+                        <h3 className="ops-agent-heading">
+                          {project.ownerUserId
+                            ? project.owner
+                            : 'Ownership review required'}
+                        </h3>
                       )}
-                      {blockers > 0 && <span>{blockers} blocked</span>}
-                    </div>
-                  </Link>
+                    <Link
+                      className="ops-project-card"
+                      to={`/operations/projects/${project.id}`}
+                    >
+                      <div className="ops-card-top">
+                        <span className="ops-pill">{project.currentStage}</span>
+                        <ArrowUpRight size={18} />
+                      </div>
+                      <h2>{project.propertyAddress || project.name}</h2>
+                      <p>{project.clientName || 'Client not linked'}</p>
+                      <MemberIdentity
+                        name={project.owner || 'Ownership review required'}
+                        id={project.ownerUserId}
+                        members={members}
+                      />
+                      <Progress project={project} />
+                      <div className="ops-card-next">
+                        <small>NEXT DELIVERABLE</small>
+                        <strong>
+                          {next?.title || 'All deliverables complete'}
+                        </strong>
+                        <span>
+                          {next?.dueDate
+                            ? formatDate(dateOnly(next.dueDate))
+                            : 'No deadline set'}
+                        </span>
+                      </div>
+                      <div className="ops-card-footer">
+                        <span>{project.status}</span>
+                        {late > 0 && (
+                          <span className="ops-danger">{late} overdue</span>
+                        )}
+                        {blockers > 0 && <span>{blockers} blocked</span>}
+                      </div>
+                    </Link>
+                  </div>
                 )
               })}
               {!visible.length && (
                 <div className="ops-empty">
                   <ClipboardList size={28} />
-                  <h2>Your team’s next project starts here.</h2>
+                  <h2>
+                    {assistant
+                      ? 'No accepted project invitations yet.'
+                      : 'No projects in this view.'}
+                  </h2>
                   <p>
-                    Create a project from a signed agreement and get a
-                    ready-to-edit launch plan.
+                    {assistant
+                      ? 'Your project lead can invite you to join the team.'
+                      : 'Create a project or adjust the filters to find your work.'}
                   </p>
-                  <button onClick={() => setShowNew(true)}>
-                    Create project
-                  </button>
+                  {!assistant && (
+                    <button onClick={() => setShowNew(true)}>
+                      Create project
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -285,7 +530,7 @@ export function OperationsPage() {
                   <span
                     className={`ops-pill ${isOverdue(task, today) ? 'late' : ''}`}
                   >
-                    {task.dueDate ? dateOnly(task.dueDate) : 'No deadline'}
+                    {task.dueDate ? formatDate(dateOnly(task.dueDate)) : 'No deadline'}
                   </span>
                   <ArrowUpRight size={16} />
                 </button>
@@ -300,13 +545,15 @@ export function OperationsPage() {
             </div>
           )}
         </section>
-        {showNew && (
+        {showNew && members.length > 0 && (
           <NewProjectModal
-            onClose={() => setShowNew(false)}
+            onClose={closeNew}
+            prefill={prefill}
             onCreated={(project) =>
               navigate(`/operations/projects/${project.id}`)
             }
-            defaultOwner={user?.name || ''}
+            defaultOwnerId={user?.id || ''}
+            members={members}
           />
         )}
       </div>
@@ -314,9 +561,11 @@ export function OperationsPage() {
   )
 }
 export function OperationsProjectDetailPage() {
+  const { formatDate, formatDateTime } = useWorkspaceDateTime()
   const navigate = useNavigate()
   const { id } = useParams<{ id: string }>()
   const { user } = useAuth()
+  const [sharedSaving,setSharedSaving]=useState(false),[refreshError,setRefreshError]=useState('')
   const [params, setParams] = useSearchParams()
   const [project, setProject] = useState<ProjectRecord | null>(null),
     [members, setMembers] = useState<OperationsMember[]>([]),
@@ -329,6 +578,7 @@ export function OperationsProjectDetailPage() {
     >('overview')
   const [task, setTask] = useState<ProjectTask | null>(null),
     [settings, setSettings] = useState(false),
+    [teamOpen, setTeamOpen] = useState(false),
     [taskFilter, setTaskFilter] = useState('all'),
     [note, setNote] = useState('')
   const reload = useCallback(async () => {
@@ -336,15 +586,68 @@ export function OperationsProjectDetailPage() {
     setLoading(true)
     setError('')
     try {
-      const [p, m] = await Promise.all([loadProject(id), loadMembers()])
+      const [p, m] = await Promise.all([loadProject(id), loadMembers(id)])
       setProject(p)
       setMembers(m)
     } catch (e) {
+      setProject(null)
+      setTask(null)
+      setSettings(false)
       setError((e as Error).message)
     } finally {
       setLoading(false)
     }
   }, [id])
+  const currentId = useRef(id)
+  currentId.current = id
+  const refreshQuiet = useCallback(async () => {
+    if (!id) return
+    try {
+      const [next, team] = await Promise.all([loadProject(id), loadMembers(id)])
+      if (currentId.current !== id) return
+      setProject((old) => (!old || next.version >= old.version ? next : old))
+      setMembers(team)
+      setRefreshError('')
+    } catch (e) {
+      if (currentId.current === id) {
+        if (
+          e instanceof OperationsError &&
+          [401, 403, 404].includes(e.status)
+        ) {
+          setError(e.message)
+          setProject(null)
+          setTask(null)
+        } else
+          setRefreshError(
+            'Project refresh is unavailable. Your open draft is kept.',
+          )
+      }
+    }
+  }, [id])
+  const accessEnded = useCallback(() => {
+    setError(
+      'Project access changed. Reload to check your current permissions.',
+    )
+    setProject(null)
+    setTask(null)
+    setTeamOpen(false)
+    setSettings(false)
+  }, [])
+  const live = useProjectLive(
+    project?.id,
+    () => void refreshQuiet(),
+    accessEnded,
+  )
+  const acceptCanonicalTask = (next: ProjectTask, version?: number) =>
+    setProject((old) =>
+      old && (!version || version >= old.version)
+        ? {
+            ...old,
+            version: version || old.version,
+            tasks: old.tasks.map((task) => (task.id === next.id ? next : task)),
+          }
+        : old,
+    )
   useEffect(() => {
     setProject(null)
     setTask(null)
@@ -374,21 +677,57 @@ export function OperationsProjectDetailPage() {
       setBusy(false)
     }
   }
-  async function persistTask(nextTask: ProjectTask) {
-    if (!project) return false
-    const next = {
-      ...project,
-      tasks: project.tasks.some((t) => t.id === nextTask.id)
-        ? project.tasks.map((t) => (t.id === nextTask.id ? nextTask : t))
-        : [...project.tasks, nextTask],
+  async function persistTask(
+    nextTask: ProjectTask,
+    expected?: ProjectTask | null,
+    sharedFields: string[] = [],
+    expectedAssets: ProjectAsset[] = [],
+  ) {
+    if (!project || saving.current) return false
+    saving.current = true
+    setBusy(true)
+    setError('')
+    try {
+      const saved = await saveTask(
+        project.id,
+        nextTask,
+        expected === undefined
+          ? project.tasks.find((t) => t.id === nextTask.id) || null
+          : expected,
+        sharedFields,
+        expectedAssets,
+      )
+      setProject((old) => (old && old.version > saved.version ? old : saved))
+      return true
+    } catch (e) {
+      setError((e as Error).message)
+      return false
+    } finally {
+      saving.current = false
+      setBusy(false)
     }
-    return commit(next)
+  }
+  async function comment(message: string, taskId = '') {
+    if (!project || saving.current) return false
+    saving.current = true
+    setBusy(true)
+    setError('')
+    try {
+      setProject(await appendComment(project.id, message, taskId))
+      return true
+    } catch (e) {
+      setError((e as Error).message)
+      return false
+    } finally {
+      saving.current = false
+      setBusy(false)
+    }
   }
   function openEvent(event: OperationCalendarEvent) {
     if (event.taskId) {
       const found = project?.tasks.find((t) => t.id === event.taskId)
       if (found) setTask(found)
-    } else setSettings(true)
+    } else if (project?.capabilities?.manage) setSettings(true)
   }
   async function move(event: OperationCalendarEvent, date: string) {
     if (!project || busy) return
@@ -441,19 +780,7 @@ export function OperationsProjectDetailPage() {
   )
   async function postComment(taskId = '') {
     if (!project || !note.trim()) return
-    const saved = await commit({
-      ...project,
-      comments: [
-        ...project.comments,
-        {
-          id: crypto.randomUUID(),
-          author: user?.name || '',
-          message: note.trim(),
-          createdAt: new Date().toISOString(),
-          taskId,
-        },
-      ],
-    })
+    const saved = await comment(note.trim(), taskId)
     if (saved) setNote('')
   }
   async function applyProcedure(phase: ProjectStage, anchor: string) {
@@ -488,11 +815,15 @@ export function OperationsProjectDetailPage() {
             <p>
               {project.clientName} <span>·</span>{' '}
               {project.owner || 'Unassigned lead'} <span>·</span> Signed{' '}
-              {dateOnly(project.signedDate) || 'date not recorded'}
+              {formatDate(dateOnly(project.signedDate)) || 'date not recorded'}
             </p>
           </div>
           <div className="ops-actions">
-            <button onClick={() => setSettings(true)}>Project settings</button>
+            {project.capabilities?.manage && (
+              <button onClick={() => setSettings(true)}>
+                Project settings
+              </button>
+            )}
             <button
               className="ops-primary"
               disabled={busy}
@@ -511,19 +842,19 @@ export function OperationsProjectDetailPage() {
             </button>
           </div>
         </header>
+        <LiveProjectPresence live={live} saving={busy || sharedSaving} />
         <div className="ops-project-team">
-          <MemberIdentity name={project.owner} members={members} />
+          <MemberIdentity
+            name={project.owner}
+            id={project.ownerUserId}
+            members={members}
+          />
           <span className="ops-hint">Project lead</span>
           {members
             .filter(
               (member) =>
-                member.name !== project.owner &&
-                (project.workflow.collaboratorIds?.includes(member.id) ||
-                  project.tasks.some(
-                    (task) =>
-                      task.ownerId === member.id ||
-                      task.approverId === member.id,
-                  )),
+                member.id !== project.ownerUserId &&
+                !!project.workflow.collaboratorIds?.includes(member.id),
             )
             .map((member) => (
               <MemberIdentity
@@ -533,16 +864,45 @@ export function OperationsProjectDetailPage() {
                 members={members}
               />
             ))}
-          <button type="button" onClick={() => setSettings(true)}>
-            Manage team
+          <button type="button" onClick={() => setTeamOpen(true)}>
+            {project.capabilities?.manage ? 'Manage team' : 'View team'}
           </button>
         </div>
-        <ErrorNotice error={error} retry={() => void reload()} />
+        <ErrorNotice
+          error={error || refreshError}
+          retry={() => void reload()}
+        />
         {busy && (
           <p className="ops-hint" role="status">
             Saving changes…
           </p>
         )}
+        <ProjectConnections
+          project={project}
+          busy={busy}
+          onSave={async (links) => {
+            if (saving.current) return false
+            saving.current = true
+            setBusy(true)
+            setError('')
+            try {
+              const result = await operationsRequest<{
+                project: ProjectRecord
+              }>(`/projects/${encodeURIComponent(project.id)}`, {
+                method: 'PUT',
+                body: JSON.stringify({ version: project.version, ...links }),
+              })
+              setProject(normalizeProject(result.project))
+              return true
+            } catch (e) {
+              setError((e as Error).message)
+              return false
+            } finally {
+              saving.current = false
+              setBusy(false)
+            }
+          }}
+        />
         <div className="ops-phase-strip">
           {PROJECT_STAGES.map((stage, index) => (
             <div
@@ -587,6 +947,9 @@ export function OperationsProjectDetailPage() {
                     <TaskRow
                       key={t.id}
                       members={members}
+                      peers={live.peers.filter(
+                        (peer) => peer.id !== live.ownId,
+                      )}
                       task={t}
                       project={project}
                       onOpen={() => setTask(t)}
@@ -616,27 +979,12 @@ export function OperationsProjectDetailPage() {
                     </button>
                   ))}
                 <div className="ops-linked">
-                  <h3>Connected workspace</h3>
-                  {project.crmContactId && (
-                    <Link to={`/marketing/crm/${project.crmContactId}`}>
-                      CRM contact <ArrowUpRight size={14} />
-                    </Link>
-                  )}
-                  {project.dealId && (
-                    <Link to={`/transactions/${project.dealId}`}>
-                      Deals <ArrowUpRight size={14} />
-                    </Link>
-                  )}
-                  {project.listingId && (
-                    <Link to={`/inventory/listings/${project.listingId}`}>
-                      Listing & media vault <ArrowUpRight size={14} />
-                    </Link>
-                  )}
+                  <h3>Workspace tools</h3>
                   <Link to="/marketing/brand-marketing-hub">
-                    Brand & Marketing Hub <ArrowUpRight size={14} />
+                    Brand &amp; Marketing Hub <ArrowUpRight size={14} />
                   </Link>
                   <Link to="/next">
-                    Seller Journey <ArrowUpRight size={14} />
+                    Seller Journeys <ArrowUpRight size={14} />
                   </Link>
                 </div>
               </aside>
@@ -645,7 +993,11 @@ export function OperationsProjectDetailPage() {
               project={project}
               busy={busy}
               onOpen={setTask}
-              onSettings={() => setSettings(true)}
+              onSettings={
+                project.capabilities?.manage
+                  ? () => setSettings(true)
+                  : undefined
+              }
               onAdd={() =>
                 void commit({
                   ...project,
@@ -706,6 +1058,7 @@ export function OperationsProjectDetailPage() {
               {filtered.map((t) => (
                 <TaskRow
                   members={members}
+                  peers={live.peers.filter((peer) => peer.id !== live.ownId)}
                   key={t.id}
                   task={t}
                   project={project}
@@ -738,7 +1091,7 @@ export function OperationsProjectDetailPage() {
                       id={c.authorId}
                       members={members}
                     />
-                    <small>{new Date(c.createdAt).toLocaleString()}</small>
+                    <small>{formatDateTime(c.createdAt)}</small>
                   </div>
                   {c.taskId && (
                     <button
@@ -776,31 +1129,25 @@ export function OperationsProjectDetailPage() {
         {task && (
           <TaskDrawer
             key={task.id}
-            task={task}
+            task={project.tasks.find((t) => t.id === task.id) || task}
+            live={live}
+            onCanonicalTask={acceptCanonicalTask}
+            onSharedPending={setSharedSaving}
             project={project}
             members={members}
             busy={busy}
             onClose={() => setTask(null)}
-            onSave={async (next) => {
-              const saved = await persistTask(next)
+            onSave={async (next, expected, sharedFields, expectedAssets) => {
+              const saved = await persistTask(
+                next,
+                expected,
+                sharedFields,
+                expectedAssets,
+              )
               if (saved) setTask(null)
               return saved
             }}
-            onComment={async (message) =>
-              commit({
-                ...project,
-                comments: [
-                  ...project.comments,
-                  {
-                    id: crypto.randomUUID(),
-                    author: user?.name || '',
-                    message,
-                    createdAt: new Date().toISOString(),
-                    taskId: task.id,
-                  },
-                ],
-              })
-            }
+            onComment={(message) => comment(message, task.id)}
             onDelete={async () => {
               if (project.tasks.some((t) => t.blockedBy === task.id)) {
                 setError(
@@ -808,17 +1155,39 @@ export function OperationsProjectDetailPage() {
                 )
                 return false
               }
-              const saved = await commit({
-                ...project,
-                tasks: project.tasks.filter((t) => t.id !== task.id),
-              })
+              if (saving.current) return false
+              saving.current = true
+              setBusy(true)
+              setError('')
+              let saved = false
+              try {
+                setProject(
+                  await removeTask(
+                    project.id,
+                    project.tasks.find((t) => t.id === task.id) || task,
+                  ),
+                )
+                saved = true
+              } catch (e) {
+                setError((e as Error).message)
+              } finally {
+                saving.current = false
+                setBusy(false)
+              }
               if (saved) setTask(null)
               return saved
             }}
             error={error}
           />
         )}
-        {settings && (
+        {teamOpen && (
+          <ProjectTeam
+            project={project}
+            onClose={() => setTeamOpen(false)}
+            onChanged={reload}
+          />
+        )}
+        {settings && project.capabilities?.manage && (
           <ProjectSettings
             members={members}
             project={project}
@@ -855,6 +1224,7 @@ export function OperationsProjectDetailPage() {
   )
 }
 function TaskRow({
+  peers = [],
   members = [],
   task,
   project,
@@ -862,11 +1232,13 @@ function TaskRow({
   today,
 }: {
   task: ProjectTask
+  peers?: LivePeer[]
   members?: OperationsMember[]
   project: ProjectRecord
   onOpen: () => void
   today: string
 }) {
+  const { formatDate } = useWorkspaceDateTime()
   const blocker = taskBlocker(task, project.tasks)
   return (
     <button
@@ -884,6 +1256,18 @@ function TaskRow({
       </span>
       <div>
         <strong>{task.title}</strong>
+        {peers.some((peer) => peer.taskId === task.id) && (
+          <small className="ops-editing-indicator">
+            {[
+              ...new Set(
+                peers
+                  .filter((peer) => peer.taskId === task.id)
+                  .map((peer) => peer.name),
+              ),
+            ].join(', ')}{' '}
+            working here
+          </small>
+        )}
         <small>
           <MemberIdentity
             name={task.owner}
@@ -899,7 +1283,7 @@ function TaskRow({
         {STATUS_LABELS[task.status]}
       </span>
       <span className={isOverdue(task, today) ? 'ops-danger' : 'ops-due'}>
-        {dateOnly(task.dueDate) || 'No deadline'}
+        {formatDate(dateOnly(task.dueDate)) || 'No deadline'}
       </span>
       <ArrowUpRight size={15} />
     </button>

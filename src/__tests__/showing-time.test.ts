@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { newYorkInstant } from '../components/marketing/ListingInquiriesPanel'
+import { newYorkInstant } from '../components/marketing/crm-showing-time'
 describe('showing times in New York', () => {
   it('uses New York summer and winter offsets', () => {
     expect(newYorkInstant('2026-09-08T10:00')).toBe('2026-09-08T14:00:00.000Z')

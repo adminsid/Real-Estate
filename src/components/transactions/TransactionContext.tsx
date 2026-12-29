@@ -1,8 +1,16 @@
+import {DEFAULT_CLIENT_PRINT_DETAILS,type ClientPrintDetails} from '@/domain/outline-print'
+import { getListingPhotoUrls } from '@/domain/listingMedia'
 import { CloseLinkedListingPrompt, type LinkedListingClose } from './CloseLinkedListingPrompt'
-import React, { createContext, useContext, useState, useEffect } from 'react'
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 
 export interface TransactionContextType {
+  linkedListingPhotoUrl: string | null
+  printClientDetails: ClientPrintDetails
+  setPrintClientDetails: React.Dispatch<React.SetStateAction<ClientPrintDetails>>
+  teamDirectoryLoading: boolean
+  teamDirectoryError: string
+  loadTeamDirectory: () => Promise<void>
   id: string | undefined
   data: any
   isLoading: boolean
@@ -15,6 +23,9 @@ export interface TransactionContextType {
   networkContacts: any[]
   networkAttorneys: any[]
   networkLenders: any[]
+  networkContactsLoading: boolean
+  networkContactsError: string
+  loadNetworkContacts: () => Promise<void>
 
   // State Setters & Refs
   setData: React.Dispatch<React.SetStateAction<any>>
@@ -62,16 +73,22 @@ export function TransactionProvider({ children }: { children: React.ReactNode })
   const navigate = useNavigate()
 
   const [data, setData] = useState<any>(null)
+  const [linkedListingPhotoUrl, setLinkedListingPhotoUrl] = useState<string | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [outcomes, setOutcomes] = useState<any[]>([])
   const [offers, setOffers] = useState<any[]>([])
   const [historyDeals, setHistoryDeals] = useState<any[]>([])
   const [availableTemplates, setAvailableTemplates] = useState<any[]>([])
   const [outcomeTemplates, setOutcomeTemplates] = useState<any[]>([])
+  const [printClientDetails,setPrintClientDetails]=useState<ClientPrintDetails>(DEFAULT_CLIENT_PRINT_DETAILS)
+  const [teamDirectoryLoading,setTeamDirectoryLoading]=useState(false)
+  const [teamDirectoryError,setTeamDirectoryError]=useState('')
   const [directoryUsers, setDirectoryUsers] = useState<any[]>([])
   const [networkContacts, setNetworkContacts] = useState<any[]>([])
   const [networkAttorneys, setNetworkAttorneys] = useState<any[]>([])
   const [networkLenders, setNetworkLenders] = useState<any[]>([])
+  const [networkContactsLoading, setNetworkContactsLoading] = useState(false)
+  const [networkContactsError, setNetworkContactsError] = useState('')
 
   const fetchTransaction = async () => {
     if (!id) return
@@ -93,6 +110,20 @@ export function TransactionProvider({ children }: { children: React.ReactNode })
           } catch (e) {
             console.error('Failed to load history deals', e)
           }
+          try {
+            const listingRes = await fetch(`/api/listings/${tx.inventory_listing_id}`)
+            if (listingRes.ok) {
+              const listingJson = await listingRes.json()
+              const listing = listingJson?.data || listingJson?.listing || listingJson
+              setLinkedListingPhotoUrl(getListingPhotoUrls(listing)[0] || null)
+            } else {
+              setLinkedListingPhotoUrl(null)
+            }
+          } catch {
+            setLinkedListingPhotoUrl(null)
+          }
+        } else {
+          setLinkedListingPhotoUrl(null)
         }
       }
     } catch (e) {
@@ -129,21 +160,25 @@ export function TransactionProvider({ children }: { children: React.ReactNode })
     }
   }
 
-  const loadNetworkContacts = async () => {
+  const loadNetworkContacts = useCallback(async () => {
+    setNetworkContactsLoading(true)
     try {
-      const res = await fetch('/api/network')
+      const res = await fetch('/api/network?owner=all')
       const json = await res.json()
-      if (!json.success || !Array.isArray(json.data)) return
+      if (!res.ok || !json.success || !Array.isArray(json.data)) throw new Error('Unable to load Network contacts. You can still enter details manually.')
       const contacts = json.data
       setNetworkContacts(contacts)
       setNetworkAttorneys(contacts.filter((c: any) => String(c.type || '').toLowerCase() === 'attorney'))
       setNetworkLenders(contacts.filter((c: any) =>
         ['mortgage', 'lender', 'loan officer', 'loan_officer'].includes(String(c.type || '').toLowerCase())
       ))
-    } catch (e) {
-      console.error('Failed to load network contacts', e)
+      setNetworkContactsError('')
+    } catch {
+      setNetworkContactsError('Unable to load Network contacts. You can still enter details manually.')
+    } finally {
+      setNetworkContactsLoading(false)
     }
-  }
+  }, [])
 
   useEffect(() => {
     fetchTransaction()
@@ -163,22 +198,19 @@ export function TransactionProvider({ children }: { children: React.ReactNode })
     loadOutcomeTemplates()
   }, [id])
 
-  useEffect(() => {
-    let active = true
-    async function loadDirectory() {
-      try {
-        const res = await fetch(`/api/directory/users`)
-        const json = await res.json()
-        if (active && Array.isArray(json.data)) {
-          setDirectoryUsers(json.data)
-        }
-      } catch (e) {
-        console.error(e)
-      }
-    }
-    loadDirectory()
-    return () => { active = false }
-  }, [])
+  const teamDirectoryRequest=useRef(0)
+  const loadTeamDirectory=useCallback(async()=>{
+    const revision=++teamDirectoryRequest.current
+    if(!id)return
+    setTeamDirectoryLoading(true);setTeamDirectoryError('')
+    try{
+      const res=await fetch(`/api/transactions/${id}/team-candidates`),json=await res.json()
+      if(!res.ok||!json.success||!Array.isArray(json.data))throw Error(json.error||'Unable to load workspace members')
+      if(revision===teamDirectoryRequest.current)setDirectoryUsers(json.data)
+    }catch(error){if(revision===teamDirectoryRequest.current){setDirectoryUsers([]);setTeamDirectoryError(error instanceof Error?error.message:'Unable to load workspace members')}}
+    finally{if(revision===teamDirectoryRequest.current)setTeamDirectoryLoading(false)}
+  },[id])
+  useEffect(()=>{teamDirectoryRequest.current++;setDirectoryUsers([]);setTeamDirectoryError('');setLinkedListingPhotoUrl(null);setPrintClientDetails(DEFAULT_CLIENT_PRINT_DETAILS);return()=>{teamDirectoryRequest.current++}},[id])
 
   const handleSaveOffer = async (offerToSave: any) => {
     if (!id) return null
@@ -254,9 +286,10 @@ export function TransactionProvider({ children }: { children: React.ReactNode })
         if (payload.status === 'closed' && transaction?.status !== 'closed' && transaction?.inventory_listing_id && closeDate) {
           setLinkedListingClose({ listingId: transaction.inventory_listing_id, dealName: transaction.name, closeDate })
         }
-        fetchTransaction()
+        await fetchTransaction()
         return true
       }
+      await fetchTransaction()
     } catch (e) {
       console.error(e)
     }
@@ -272,7 +305,8 @@ export function TransactionProvider({ children }: { children: React.ReactNode })
         body: JSON.stringify({ user_id: targetUserId, role: 'co-agent' })
       })
       if (res.ok) {
-        fetchTransaction()
+        await fetchTransaction()
+        await loadTeamDirectory()
         return true
       } else {
         const err = await res.json()
@@ -289,7 +323,8 @@ export function TransactionProvider({ children }: { children: React.ReactNode })
     if (!confirm('Remove this member from the deal team?')) return
     try {
       const res = await fetch(`/api/transactions/${id}/team/${targetUserId}`, { method: 'DELETE' })
-      if (res.ok) fetchTransaction()
+      if (res.ok) {await fetchTransaction();await loadTeamDirectory()}
+      else {const json=await res.json();alert(json.error||'Unable to remove member')}
     } catch (e) {
       console.error(e)
     }
@@ -549,6 +584,7 @@ export function TransactionProvider({ children }: { children: React.ReactNode })
       value={{
         id,
         data,
+        linkedListingPhotoUrl,
         isLoading,
         outcomes,
         offers,
@@ -556,9 +592,13 @@ export function TransactionProvider({ children }: { children: React.ReactNode })
         availableTemplates,
         outcomeTemplates,
         directoryUsers,
+        printClientDetails,setPrintClientDetails,teamDirectoryLoading,teamDirectoryError,loadTeamDirectory,
         networkContacts,
         networkAttorneys,
         networkLenders,
+        networkContactsLoading,
+        networkContactsError,
+        loadNetworkContacts,
         setData,
         setOffers,
         setOutcomes,

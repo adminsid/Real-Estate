@@ -39,7 +39,7 @@ type ListingRecord = Record<string, any>
 const text = (value: unknown) => {
   if (value === null || value === undefined) return ''
   if (Array.isArray(value)) return value.filter(Boolean).join(', ')
-  return String(value).trim()
+  return typeof value === 'boolean' ? value ? 'Yes' : 'No' : String(value).trim()
 }
 
 const number = (value: unknown) => {
@@ -96,12 +96,12 @@ export function resolveListingPresentationId(listing: ListingRecord | null | und
 
   if (combined.includes('business opportunity')) return 'business-opportunity'
   if (type.includes('commercial lease')) return 'commercial-lease'
-  if (type.includes('commercial')) return 'commercial-sale'
   if (type.includes('land') || subtype.includes('land')) return 'land'
-  if (type.includes('residential income') || /duplex|triplex|quadruplex|2-4/.test(combined)) return 'residential-income'
+  if (type.includes('residential multi') || type.includes('commercial multi') || type.includes('residential income') || /duplex|triplex|quadruplex|2-4/.test(combined)) return 'residential-income'
+  if (type.includes('commercial')) return 'commercial-sale'
   if (type.includes('rental') || type === 'lease') return 'rental'
-  if (/stock cooperative|co-op|coop/.test(subtype)) return 'coop'
-  if (subtype.includes('condominium') || subtype === 'condo') return 'condo'
+  if (/stock cooperative|co-op|coop/.test(combined)) return 'coop'
+  if (combined.includes('condominium') || combined.includes('condo')) return 'condo'
   return 'residential-sale'
 }
 
@@ -114,11 +114,11 @@ export function getListingPresentation(listing: ListingRecord | null | undefined
   const area = first(record, 'sqft', 'LivingArea', 'livingArea', 'buildingArea')
   const lotArea = first(record, 'lotSize', 'LotSizeArea', 'lotSizeArea')
   const yearBuilt = first(record, 'yearBuilt', 'YearBuilt', 'year_built')
-  const taxes = first(record, 'taxAnnualAmount', 'TaxAnnualAmount')
-  const commonCharges = first(record, 'common_charges', 'hoaFee', 'AssociationFee', 'associationFee')
+  const taxes = first(record, 'taxAnnualAmount', 'taxesAnnual', 'TaxAnnualAmount')
+  const commonCharges = first(record, 'common_charges', 'commonCharges', 'hoaFee', 'AssociationFee', 'associationFee')
   const maintenance = first(record, 'maintenanceFee', 'monthlyMaintenance', 'maintenance')
   const units = first(record, 'numberOfUnitsTotal', 'NumberOfUnitsTotal', 'numberOfUnitsInCommunity', 'unitstotal')
-  const zoning = first(record, 'zoning', 'Zoning', 'mlsAreaMajor')
+  const zoning = first(record, 'zoning', 'zoningCode', 'Zoning')
   const noi = first(record, 'netOperatingIncome', 'NetOperatingIncome', 'noi')
   const capRate = first(record, 'capRate', 'CapRate')
   const occupancy = first(record, 'occupancy', 'Occupancy')
@@ -127,26 +127,28 @@ export function getListingPresentation(listing: ListingRecord | null | undefined
   const utilities = first(record, 'utilities', 'Utilities', 'utilitiesIncluded')
   const far = first(record, 'floorAreaRatio', 'FloorAreaRatio', 'far')
   const askingRent = first(record, 'leaseAmount', 'LeaseAmount', 'price', 'ListPrice')
-  const cam = first(record, 'camCharges', 'CAMCharges', 'commonAreaMaintenance')
+  const cam = first(record, 'camCharges', 'camExpenses', 'CAMCharges', 'commonAreaMaintenance')
   const delivery = first(record, 'deliveryCondition', 'DeliveryCondition')
-  const permittedUse = first(record, 'permittedUse', 'PermittedUse', 'businessType', 'BusinessType')
-  const revenue = first(record, 'grossRevenue', 'GrossRevenue', 'annualRevenue')
+  const permittedUse = first(record, 'permittedUse', 'permittedUses', 'PermittedUse', 'businessType', 'BusinessType')
+  const revenue = first(record, 'grossRevenue', 'annualGrossSales', 'grossIncome', 'GrossRevenue', 'annualRevenue')
   const cashFlow = first(record, 'cashFlow', 'CashFlow', 'sellerDiscretionaryEarnings')
   const parking = first(record, 'parkingFeatures', 'ParkingFeatures', 'parking')
-  const heating = first(record, 'heating', 'Heating')
-  const cooling = first(record, 'cooling', 'Cooling')
+  const heating = first(record, 'heating', 'heatingTypes', 'Heating')
+  const cooling = first(record, 'cooling', 'coolingTypes', 'Cooling')
   const appliances = first(record, 'appliances', 'Appliances')
-  const flooring = first(record, 'flooring', 'Flooring')
+  const flooring = first(record, 'flooring', 'flooringTypes', 'Flooring')
   const basement = first(record, 'basement', 'Basement')
   const exterior = first(record, 'exteriorFeatures', 'ExteriorFeatures', 'exterior')
-  const roof = first(record, 'roof', 'Roof')
+  const roof = first(record, 'roof', 'roofType', 'Roof')
   const construction = first(record, 'constructionMaterials', 'ConstructionMaterials')
-  const sewer = first(record, 'sewer', 'Sewer')
-  const water = first(record, 'waterSource', 'WaterSource')
+  const sewer = first(record, 'sewer', 'sewerTypes', 'Sewer')
+  const water = first(record, 'waterSource', 'waterSourceTypes', 'WaterSource')
   const garage = first(record, 'garageSpaces', 'GarageSpaces')
   const petPolicy = first(record, 'petPolicy', 'PetsAllowed', 'petsAllowed')
-  const financing = first(record, 'financingAllowed', 'FinancingAllowed', 'minimumDownPayment')
+  const financing = first(record, 'financingAllowed', 'minDownPaymentPercent', 'FinancingAllowed', 'minimumDownPayment')
 
+  const lotUnits = text(first(record,'lotSizeUnits')) === 'Acres' ? 'acres' : 'sq ft'
+  const feeSuffix = ({Monthly:'/mo',Quarterly:'/quarter',Annually:'/yr','One Time':' one time'} as Record<string,string>)[text(first(record,'associationFeeFrequency'))] || '/mo'
   const sharedSections = [
     section('Property Details', [
       fact('year-built', 'Year Built', yearBuilt),
@@ -181,8 +183,8 @@ export function getListingPresentation(listing: ListingRecord | null | undefined
     case 'condo':
       return {
         ...base, id, label: 'Condominium', priceLabel: 'Asking Price', inquiryTitle: 'Schedule a Private Tour', inquiryAction: 'Request Private Showing', inquiryPrompt: 'I would like more information about this condominium.', showAffordability: true,
-        primaryFacts: facts([fact('price', 'Asking Price', money(price)), fact('beds', 'Bedrooms', bedrooms), fact('baths', 'Bathrooms', bathrooms), fact('area', 'Interior Area', quantity(area, 'sq ft')), fact('common', 'Common Charges', money(commonCharges, '/mo')), fact('taxes', 'Annual Taxes', money(taxes))]),
-        sections: [section('Condominium Details', [fact('common', 'Common Charges', money(commonCharges, '/mo')), fact('taxes', 'Annual Taxes', money(taxes)), fact('financing', 'Financing', financing), fact('pets', 'Pet Policy', petPolicy)]), ...sharedSections].filter((item): item is PresentationSection => Boolean(item)),
+        primaryFacts: facts([fact('price', 'Asking Price', money(price)), fact('beds', 'Bedrooms', bedrooms), fact('baths', 'Bathrooms', bathrooms), fact('area', 'Interior Area', quantity(area, 'sq ft')), fact('common', 'Common Charges', money(commonCharges, feeSuffix)), fact('taxes', 'Annual Taxes', money(taxes))]),
+        sections: [section('Condominium Details', [fact('common', 'Common Charges', money(commonCharges, feeSuffix)), fact('taxes', 'Annual Taxes', money(taxes)), fact('financing', 'Financing', financing), fact('pets', 'Pet Policy', petPolicy)]), ...sharedSections].filter((item): item is PresentationSection => Boolean(item)),
       }
     case 'coop':
       return {
@@ -205,14 +207,14 @@ export function getListingPresentation(listing: ListingRecord | null | undefined
     case 'land':
       return {
         ...base, id, label: 'Land', priceLabel: 'Asking Price', inquiryTitle: 'Request Site Information', inquiryAction: 'Request Site Details', inquiryPrompt: 'I would like the available site and zoning information for this land listing.', showAffordability: false,
-        primaryFacts: facts([fact('price', 'Asking Price', money(price)), fact('lot-area', 'Lot Area', quantity(lotArea, 'sq ft')), fact('zoning', 'Zoning', zoning), fact('far', 'FAR', far), fact('use', 'Permitted Use', permittedUse), fact('utilities', 'Utilities', utilities)]),
-        sections: [section('Site & Development', [fact('lot-area', 'Lot Area', quantity(lotArea, 'sq ft')), fact('zoning', 'Zoning', zoning), fact('far', 'Floor Area Ratio', far), fact('use', 'Permitted Use', permittedUse), fact('utilities', 'Utilities', utilities)])].filter((item): item is PresentationSection => Boolean(item)),
+        primaryFacts: facts([fact('price', 'Asking Price', money(price)), fact('lot-area', 'Lot Area', quantity(lotArea, lotUnits)), fact('zoning', 'Zoning', zoning), fact('far', 'FAR', far), fact('use', 'Permitted Use', permittedUse), fact('utilities', 'Utilities', utilities)]),
+        sections: [section('Site & Development', [fact('lot-area', 'Lot Area', quantity(lotArea, lotUnits)), fact('zoning', 'Zoning', zoning), fact('far', 'Floor Area Ratio', far), fact('use', 'Permitted Use', permittedUse), fact('utilities', 'Utilities', utilities)])].filter((item): item is PresentationSection => Boolean(item)),
       }
     case 'commercial-sale':
       return {
         ...base, id, label: 'Commercial Sale', priceLabel: 'Asking Price', inquiryTitle: 'Request Commercial Details', inquiryAction: 'Request Offering Details', inquiryPrompt: 'I would like the available commercial property and financial details.', showAffordability: false,
-        primaryFacts: facts([fact('price', 'Asking Price', money(price)), fact('area', 'Building Area', quantity(area, 'sq ft')), fact('lot-area', 'Lot Area', quantity(lotArea, 'sq ft')), fact('zoning', 'Zoning', zoning), fact('noi', 'NOI', money(noi, '/yr')), fact('cap-rate', 'Cap Rate', percentage(capRate))]),
-        sections: [section('Commercial & Investment', [fact('area', 'Building Area', quantity(area, 'sq ft')), fact('lot-area', 'Lot Area', quantity(lotArea, 'sq ft')), fact('zoning', 'Zoning', zoning), fact('noi', 'Net Operating Income', money(noi, '/yr')), fact('cap-rate', 'Cap Rate', percentage(capRate)), fact('occupancy', 'Occupancy', occupancy), fact('use', 'Permitted Use', permittedUse)])].filter((item): item is PresentationSection => Boolean(item)),
+        primaryFacts: facts([fact('price', 'Asking Price', money(price)), fact('area', 'Building Area', quantity(area, 'sq ft')), fact('lot-area', 'Lot Area', quantity(lotArea, lotUnits)), fact('zoning', 'Zoning', zoning), fact('noi', 'NOI', money(noi, '/yr')), fact('cap-rate', 'Cap Rate', percentage(capRate))]),
+        sections: [section('Commercial & Investment', [fact('area', 'Building Area', quantity(area, 'sq ft')), fact('lot-area', 'Lot Area', quantity(lotArea, lotUnits)), fact('zoning', 'Zoning', zoning), fact('noi', 'Net Operating Income', money(noi, '/yr')), fact('cap-rate', 'Cap Rate', percentage(capRate)), fact('occupancy', 'Occupancy', occupancy), fact('use', 'Permitted Use', permittedUse)])].filter((item): item is PresentationSection => Boolean(item)),
       }
     case 'commercial-lease':
       return {

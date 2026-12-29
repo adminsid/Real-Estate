@@ -1,0 +1,3 @@
+# Live Inventory listing invalidation
+
+Inventory remains the canonical owner of Listing data. Confirmed mutations notify a Workspace Durable Object through a private service binding; tenant and authorized listing rooms deliver content-free WebSocket hints, and each consumer refetches its existing authorized REST projection. This avoids a second listing store or field-by-field replication that can miss removals and media/document-only changes. Public consumers receive only publication-visible changes; access changes invalidate and close existing public subscriptions. A periodic read and foreground/reconnect checks reconcile missed delivery and time-based expiration without turning private workflow events into public activity signals.

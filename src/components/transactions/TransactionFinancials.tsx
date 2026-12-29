@@ -1,3 +1,4 @@
+import { useWorkspaceDateTime } from '@/hooks/useWorkspaceDateTime'
 import { useCallback, useEffect, useState } from "react";
 import {
   AlertCircle,
@@ -238,6 +239,7 @@ export function TransactionFinancials({
   error,
   reload,
 }: ReturnType<typeof useFinancialRecord>) {
+  const { formatDateTime } = useWorkspaceDateTime()
   const { id, data, offers, directoryUsers, fetchTransaction } =
     useTransactionDetail();
   const [editing, setEditing] = useState(false);
@@ -1338,7 +1340,7 @@ export function TransactionFinancials({
               <strong>
                 Revision {h.version} · {h.state}
               </strong>
-              <span className="ml-2 text-gray-500">{h.created_at}</span>
+              <span className="ml-2 text-gray-500">{formatDateTime(h.created_at)}</span>
               <p className="mt-1">
                 Asking {money(h.prices.listing)} · Contract{" "}
                 {money(h.prices.contract)} · Sold {money(h.prices.sold)}

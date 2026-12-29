@@ -1,14 +1,16 @@
+import { DashboardTools } from '../DashboardTools'
+import { isUpcomingClosing } from '../upcoming-closings'
 import { useEffect, useMemo, useState, useCallback } from 'react'
 import { Link } from 'react-router-dom'
 import * as Icons from 'lucide-react'
 import { SkeletonMetricGrid } from '@/components/common/SkeletonLoader'
-import type { QuickLink } from '@/types'
+import type { AppModule, QuickLink } from '@/types'
 
 interface AdminDashboardProps {
+  allowedAppModules: AppModule[]
   can: (module: string, action: string) => boolean
   visibleQuickLinks: QuickLink[]
   onEditQuickLinks?: () => void
-  isPersonalized?: boolean
   stats?: {
     activeListings?: number
     activeTransactions?: number
@@ -24,10 +26,9 @@ interface MetricState {
 }
 
 export function AdminDashboard({
-  can,
+  allowedAppModules,
   visibleQuickLinks = [],
   onEditQuickLinks,
-  isPersonalized,
   stats: passedStats,
 }: AdminDashboardProps) {
   // Independent Micro-Widget States
@@ -162,14 +163,8 @@ export function AdminDashboard({
       if (txRes.ok) {
         const txJson = await txRes.json()
         if (txJson.success && Array.isArray(txJson.data)) {
-          const in14Days = Date.now() + 14 * 24 * 60 * 60 * 1000
           txJson.data.forEach((t: any) => {
-            if (t.target_close_date) {
-              const closeDate = Date.parse(t.target_close_date)
-              if (!isNaN(closeDate) && closeDate >= Date.now() && closeDate <= in14Days) {
-                closingSoon++
-              }
-            }
+            if (isUpcomingClosing(t)) closingSoon++
             if (t.status === 'under_contract' && (!t.escrow_date || !t.inspection_deadline || !t.appraisal_date)) {
               missingMilestones++
             }
@@ -251,14 +246,6 @@ export function AdminDashboard({
     return items
   }, [needsAttention])
 
-  const quickActions = useMemo(() => [
-    { label: 'Tenant Management', icon: Icons.Building2, href: '/user-management', color: '#3B82F6', canAccess: can('hr', 'read') },
-    { label: 'Deals', icon: Icons.TrendingUp, href: '/transactions/pipeline', color: '#8B5CF6', canAccess: can('transactions', 'read') },
-    { label: 'CRM', icon: Icons.Users, href: '/marketing/crm', color: '#8B5CF6', canAccess: can('crm', 'read') },
-    { label: 'Listings', icon: Icons.Home, href: '/inventory', color: '#10B981', canAccess: can('listings', 'read') },
-    { label: 'Settings', icon: Icons.Settings, href: '/settings', color: '#6B7280', canAccess: true },
-  ].filter(a => a.canAccess), [can])
-
   const isInitialLoading = Object.values(metrics).every((m) => m.loading)
 
   return (
@@ -268,7 +255,7 @@ export function AdminDashboard({
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-2">
             <Icons.AlertTriangle className="h-4 w-4 text-amber-500" />
-            <h3 className="text-sm font-bold text-gray-800 uppercase tracking-wider">Needs Attention</h3>
+            <h3 className="text-base font-semibold text-brand-navy">Needs Attention</h3>
           </div>
           <Link to="/transactions/pipeline" className="text-xs font-semibold text-blue-600 hover:underline">
             View All →
@@ -326,9 +313,9 @@ export function AdminDashboard({
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-2">
             <Icons.HeartPulse className="h-4 w-4 text-emerald-600" />
-            <h3 className="text-sm font-bold text-gray-800 uppercase tracking-wider">Workspace Health</h3>
+            <h3 className="text-base font-semibold text-brand-navy">Workspace snapshot</h3>
           </div>
-          <span className="text-[11px] text-gray-400">Live Services</span>
+          <span className="text-[11px] text-gray-400">Brokerage overview</span>
         </div>
 
         {isInitialLoading ? (
@@ -340,10 +327,10 @@ export function AdminDashboard({
               return (
                 <div
                   key={item.key}
-                  className="group relative rounded-xl p-4 border border-gray-150 bg-white hover:border-gray-300 hover:shadow-sm transition-all text-center flex flex-col justify-between"
+                  className="dashboard-metric group flex flex-col justify-between"
                 >
                   <Link to={item.href} className="block">
-                    <div className="flex items-center justify-center mb-2">
+                    <div className="flex items-center mb-3">
                       <div className="p-2 rounded-xl" style={{ backgroundColor: item.color + '15' }}>
                         <item.icon className="h-5 w-5 group-hover:scale-105 transition-transform" style={{ color: item.color }} />
                       </div>
@@ -386,123 +373,7 @@ export function AdminDashboard({
         )}
       </section>
 
-      {/* ── Tenant Management ─────────────────────────────────────────────────── */}
-      <section className="mb-6">
-        <div className="flex items-center justify-between mb-3">
-          <div className="flex items-center gap-2">
-            <Icons.Building2 className="h-4 w-4 text-purple-600" />
-            <h3 className="text-sm font-bold text-gray-800 uppercase tracking-wider">Tenant Management</h3>
-          </div>
-          <Link to="/user-management" className="text-xs font-semibold text-purple-600 hover:underline">
-            Manage Tenant →
-          </Link>
-        </div>
-        <Link to="/user-management" className="group rounded-xl border border-gray-150 bg-white hover:border-purple-200 hover:shadow-sm p-4 transition-all flex items-start gap-3 w-full max-w-md">
-          <div className="p-2.5 rounded-xl bg-purple-50 text-purple-700 group-hover:bg-purple-100 transition-colors">
-            <Icons.Building2 className="h-5 w-5" />
-          </div>
-          <div>
-            <p className="text-xs font-bold text-gray-900 group-hover:text-purple-700">Tenant & Brokerage Management</p>
-            <p className="text-[10px] text-gray-500 mt-0.5">Manage tenant organization, Broker of Record, team hierarchy, and role privileges</p>
-          </div>
-        </Link>
-      </section>
-
-      {/* ── Operational Quick Actions ────────────────────────────────────────── */}
-      <section className="mb-6">
-        <div className="flex items-center gap-2 mb-3">
-          <Icons.Zap className="h-4 w-4 text-purple-600" />
-          <h3 className="text-sm font-bold text-gray-800 uppercase tracking-wider">Quick Actions</h3>
-        </div>
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-          {quickActions.map((action) => (
-            <Link
-              key={action.label}
-              to={action.href}
-              className="group rounded-xl border border-gray-150 bg-white hover:border-blue-200 hover:shadow-sm p-3.5 transition-all flex items-start gap-3"
-            >
-              <div className="p-2 rounded-lg" style={{ backgroundColor: action.color + '15' }}>
-                <action.icon className="h-4 w-4" style={{ color: action.color }} />
-              </div>
-              <div className="min-w-0">
-                <p className="text-xs font-bold text-gray-900 group-hover:text-blue-700 truncate">{action.label}</p>
-                <p className="text-[10px] text-gray-400">Quick access</p>
-              </div>
-            </Link>
-          ))}
-        </div>
-      </section>
-
-      {/* ── Quick Links (personal) ───────────────────────────────────────────── */}
-      <section className="mb-6">
-        <div className="flex items-center justify-between gap-2 mb-3">
-          <div className="flex items-center gap-2">
-            <h3 className="text-sm font-bold text-gray-800 uppercase tracking-wider">My Quick Links</h3>
-            {isPersonalized && (
-              <span className="text-[10px] font-bold bg-blue-50 text-blue-700 px-2 py-0.5 rounded-full border border-blue-100">
-                Personalized
-              </span>
-            )}
-          </div>
-          {onEditQuickLinks && (
-            <button
-              onClick={onEditQuickLinks}
-              className="inline-flex items-center gap-1.5 text-xs text-brand-navy hover:text-blue-700 bg-brand-navy/5 hover:bg-brand-navy/10 px-2.5 py-1 rounded-lg font-semibold transition-all"
-            >
-              <Icons.Pencil className="h-3 w-3" />
-              Edit My Quick Links
-            </button>
-          )}
-        </div>
-        {visibleQuickLinks.length > 0 ? (
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-            {visibleQuickLinks.map((link: QuickLink) => {
-              const isExternal = link.url.startsWith('http://') || link.url.startsWith('https://')
-              const Icon = (Icons as any)[link.icon] || Icons.Link
-              const linkContent = (
-                <>
-                  <Icon className="h-5 w-5 text-brand-navy flex-shrink-0" />
-                  <span className="truncate text-sm text-gray-700 group-hover:text-gray-900 font-medium">{link.label}</span>
-                </>
-              )
-              const linkClass = "flex items-center gap-3 p-3 rounded-xl border border-gray-150 bg-white hover:bg-gray-50 transition-all group shadow-sm"
-
-              return isExternal ? (
-                <a
-                  key={link.id}
-                  href={link.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className={linkClass}
-                >
-                  {linkContent}
-                </a>
-              ) : (
-                <Link
-                  key={link.id}
-                  to={link.url}
-                  className={linkClass}
-                >
-                  {linkContent}
-                </Link>
-              )
-            })}
-          </div>
-        ) : (
-          <div className="py-6 text-center text-xs text-gray-400 border border-dashed rounded-xl flex flex-col items-center justify-center gap-2 bg-white">
-            <p>No quick links configured.</p>
-            {onEditQuickLinks && (
-              <button
-                onClick={onEditQuickLinks}
-                className="inline-flex items-center gap-1 text-xs text-brand-navy font-bold hover:underline"
-              >
-                <Icons.Plus className="h-3.5 w-3.5" />
-                Add Quick Links
-              </button>
-            )}
-          </div>
-        )}
-      </section>
+      <DashboardTools modules={allowedAppModules} quickLinks={visibleQuickLinks} onEditQuickLinks={onEditQuickLinks} />
     </div>
   )
 }

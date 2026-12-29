@@ -1,0 +1,1 @@
+ALTER TABLE contacts ADD COLUMN legal_name TEXT DEFAULT NULL;

@@ -9,6 +9,14 @@ import {
   newTask,
   normalizeProjectStage,
 } from '@/domain/operations'
+export class OperationsError extends Error {
+  constructor(
+    message: string,
+    public status: number,
+  ) {
+    super(message)
+  }
+}
 export async function operationsRequest<T>(
   path: string,
   options?: RequestInit,
@@ -20,7 +28,10 @@ export async function operationsRequest<T>(
   })
   const json = await response.json().catch(() => null)
   if (!response.ok || !json?.success)
-    throw new Error(json?.error || `Request failed (${response.status})`)
+    throw new OperationsError(
+      json?.error || `Request failed (${response.status})`,
+      response.status,
+    )
   return (json.data || json) as T
 }
 export function normalizeProject(project: ProjectRecord): ProjectRecord {
@@ -40,13 +51,18 @@ export function normalizeProject(project: ProjectRecord): ProjectRecord {
     })),
   }
 }
-export async function loadProjects() {
+export async function loadProjects(
+  filters: { agentId?: string; scope?: string } = {},
+) {
+  const query = new URLSearchParams()
+  if (filters.agentId) query.set('agentId', filters.agentId)
+  if (filters.scope) query.set('scope', filters.scope)
   const projects: ProjectRecord[] = []
   for (let page = 0; ; page++) {
     const result = await operationsRequest<{
       projects: ProjectRecord[]
       hasMore: boolean
-    }>(`/projects?page=${page}`)
+    }>(`/projects?page=${page}&${query}`)
     projects.push(...result.projects.map(normalizeProject))
     if (!result.hasMore) return projects
   }
@@ -73,8 +89,10 @@ export async function deleteProject(
     body: JSON.stringify({ confirmation, version: project.version }),
   })
 }
-export const loadMembers = () =>
-  operationsRequest<OperationsMember[]>('/members')
+export const loadMembers = (projectId?: string) =>
+  operationsRequest<OperationsMember[]>(
+    `/members${projectId ? '?projectId=' + encodeURIComponent(projectId) : ''}`,
+  )
 export async function uploadAsset(projectId: string, file: File) {
   if (file.size > 20 * 1024 * 1024)
     throw new Error(
@@ -144,4 +162,73 @@ export function downloadContentPlan(project: ProjectRecord) {
   link.download = `${project.id}-content-plan.csv`
   link.click()
   URL.revokeObjectURL(url)
+}
+
+const taskFields = [
+  'title',
+  'owner',
+  'ownerId',
+  'dueDate',
+  'status',
+  'phase',
+  'description',
+  'caption',
+  'approverId',
+  'requiresApproval',
+  'blockedBy',
+  'assetIds',
+  'presetKey',
+  'platform',
+  'publishDate',
+  'publicationStatus',
+  'schedulerUrl',
+] as const
+export async function saveTask(
+  projectId: string,
+  task: ProjectTask,
+  expected: ProjectTask | null,
+  sharedFields: string[] = [],
+  expectedAssets: ProjectAsset[] = [],
+) {
+  const changes: Record<string, unknown> = {}
+  for (const key of taskFields)
+    if (
+      !sharedFields.includes(key) &&
+      (!expected || JSON.stringify(task[key]) !== JSON.stringify(expected[key]))
+    )
+      changes[key] = task[key]
+  const result = await operationsRequest<{ project: ProjectRecord }>(
+    `/projects/${encodeURIComponent(projectId)}/tasks${expected ? '/' + encodeURIComponent(task.id) : ''}`,
+    {
+      method: expected ? 'PATCH' : 'POST',
+      body: JSON.stringify({
+        taskId: task.id,
+        changes,
+        expected,
+        expectedAssets,
+      }),
+    },
+  )
+  return normalizeProject(result.project)
+}
+export async function removeTask(projectId: string, task: ProjectTask) {
+  const result = await operationsRequest<{ project: ProjectRecord }>(
+    `/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(task.id)}`,
+    { method: 'DELETE', body: JSON.stringify({ expected: task }) },
+  )
+  return normalizeProject(result.project)
+}
+export async function appendComment(
+  projectId: string,
+  message: string,
+  taskId = '',
+) {
+  const result = await operationsRequest<{ project: ProjectRecord }>(
+    `/projects/${encodeURIComponent(projectId)}/comments`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ id: crypto.randomUUID(), message, taskId }),
+    },
+  )
+  return normalizeProject(result.project)
 }

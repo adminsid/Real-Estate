@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { X, Loader2, DollarSign, CalendarDays, Rocket, CheckCircle2, Link2, Plus, Search, ChevronDown } from 'lucide-react'
 import { getLocalDateString } from '@/utils/date'
 import clsx from 'clsx'
+import { DuplicateRecordNotice, type DuplicateMatch } from '@/components/common/DuplicateRecordNotice'
 
 interface ConvertToDealModalProps {
   contact: {
@@ -36,6 +37,11 @@ export function ConvertToDealModal({ contact, isOpen, onClose, onSuccess }: Conv
   const [mode, setMode] = useState<Mode>('create')
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [errorMsg, setErrorMsg] = useState('')
+  const [creationRequestId,setCreationRequestId] = useState(() => crypto.randomUUID())
+  const [duplicateResult,setDuplicateResult] = useState<{key:string;matches:DuplicateMatch[]} | null>(null)
+  useEffect(() => {
+    if (isOpen) { setCreationRequestId(crypto.randomUUID()); setDuplicateResult(null) }
+  },[isOpen,contact.id])
 
   // ── Create New Deal Form ──────────────────────────────────────────
   const defaultPrice = contact.budget_max || contact.budget_min || ''
@@ -83,8 +89,9 @@ export function ConvertToDealModal({ contact, isOpen, onClose, onSuccess }: Conv
   const selectedDeal = existingDeals.find(d => d.id === selectedDealId)
 
   // ── Handlers ──────────────────────────────────────────────────────
-  const handleCreateSubmit = async (e: React.FormEvent) => {
-    e.preventDefault()
+  const duplicates = duplicateResult?.key === JSON.stringify(formData) ? duplicateResult.matches : []
+  const createDeal = async (allowDuplicate = false) => {
+    if (isSubmitting) return
     setIsSubmitting(true)
     setErrorMsg('')
 
@@ -95,7 +102,8 @@ export function ConvertToDealModal({ contact, isOpen, onClose, onSuccess }: Conv
         price: formData.price ? parseFloat(formData.price) : null,
         commission_rate: formData.commission_rate ? parseFloat(formData.commission_rate) : null,
         target_close_date: formData.target_close_date || null,
-        parties: [{ contact_id: contact.id, role: formData.role, is_primary: true }]
+        parties: [{ contact_id: contact.id, role: formData.role, is_primary: true }],
+        creation_request_id:creationRequestId,allow_duplicate:allowDuplicate
       }
 
       const res = await fetch('/api/transactions', {
@@ -106,6 +114,10 @@ export function ConvertToDealModal({ contact, isOpen, onClose, onSuccess }: Conv
 
       if (!res.ok) {
         const errJson = await res.json()
+        if (res.status === 409 && errJson.code === 'POSSIBLE_DUPLICATE') {
+          setDuplicateResult({key:JSON.stringify(formData),matches:errJson.duplicates})
+          return
+        }
         throw new Error(errJson.error || 'Failed to create transaction deal')
       }
 
@@ -245,7 +257,13 @@ export function ConvertToDealModal({ contact, isOpen, onClose, onSuccess }: Conv
 
         {/* ── CREATE NEW DEAL FORM ─────────────────────────────────────── */}
         {mode === 'create' && (
-          <form onSubmit={handleCreateSubmit} className="p-6 space-y-4 overflow-y-auto max-h-[60vh]">
+          <form onSubmit={e => { e.preventDefault(); void createDeal() }} className="p-6 space-y-4 overflow-y-auto max-h-[60vh]">
+            <DuplicateRecordNotice matches={duplicates} kind="deal" busy={isSubmitting} existingLabel="Link to existing deal"
+              onSeparate={() => void createDeal(true)} onUse={match => {
+                setExistingDeals(prev => prev.some(deal => deal.id===match.id) ? prev : [...prev,{id:match.id,name:match.name,type:formData.type,status:match.detail || 'lead'}])
+                setSelectedDealId(match.id)
+                setMode('link')
+              }} />
             {errorMsg && (
               <div className="rounded-xl bg-red-50 p-3 border border-red-200 text-xs text-red-700 font-medium">
                 {errorMsg}

@@ -1,3 +1,4 @@
+import { useWorkspaceDateTime } from '@/hooks/useWorkspaceDateTime'
 import { useState, useMemo } from 'react'
 import { useTransactionDetail } from './TransactionContext'
 import {
@@ -17,6 +18,7 @@ type CalendarEvent = {
 }
 
 export function TransactionTimelineTab() {
+  const { formatDate } = useWorkspaceDateTime()
   const {
     data,
     handleNotifyTeam,
@@ -366,12 +368,7 @@ export function TransactionTimelineTab() {
                 <div className="bg-white rounded-xl p-3 border shadow-2xs">
                   <p className="text-[10px] uppercase font-bold text-gray-400">Date Selected</p>
                   <p className="text-xs font-extrabold text-gray-900 mt-0.5">
-                    {new Date(selectedDateStr + 'T00:00:00').toLocaleDateString('en-US', {
-                      weekday: 'short',
-                      month: 'short',
-                      day: 'numeric',
-                      year: 'numeric'
-                    })}
+                    {formatDate(selectedDateStr + 'T00:00:00')}
                   </p>
                 </div>
 

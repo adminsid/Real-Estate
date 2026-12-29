@@ -1,3 +1,5 @@
+import { workspaceDateTime } from '@/utils/workspace-date-time'
+import {clientPrintDetails,printableOutline} from '@/domain/outline-print'
 import { useEffect, useState } from 'react'
 import { useAuth } from '@/context/AuthContext'
 import { useTransactionDetail } from './TransactionContext'
@@ -15,6 +17,7 @@ interface TransactionDealOutlineProps {
 
 export function TransactionDealOutline({ transactionId, parties: propsParties }: TransactionDealOutlineProps) {
   const { branding } = useAuth()
+  const { formatDate } = workspaceDateTime(branding?.dateFormat, branding?.timeFormat)
   const context = useTransactionDetail()
 
   const [fetchedTx, setFetchedTx] = useState<any>(null)
@@ -39,7 +42,8 @@ export function TransactionDealOutline({ transactionId, parties: propsParties }:
     }
   }, [transactionId, context?.data?.transaction])
 
-  const outlineFields = (() => {
+  const include = clientPrintDetails(context?.printClientDetails)
+  const sourceFields = (() => {
     if (!tx?.parties_involved) return {}
     try {
       if (typeof tx.parties_involved === 'object') return tx.parties_involved
@@ -52,7 +56,10 @@ export function TransactionDealOutline({ transactionId, parties: propsParties }:
     }
   })()
 
+  const outlineFields = printableOutline(sourceFields,include) as typeof sourceFields
+  const printParties=(side:'buyer'|'seller',list:any[])=>include[side]?list:list.map(party=>({name:party.name}))
   const getBuyersList = () => {
+    const outlineFields=sourceFields
     const list: any[] = []
     if (outlineFields.buyerName || outlineFields.buyerAddress || outlineFields.buyerEmail || outlineFields.buyerPhone) {
       list.push({
@@ -67,13 +74,14 @@ export function TransactionDealOutline({ transactionId, parties: propsParties }:
     }
     parties.filter((p: any) => p.role === 'buyer').forEach((p: any) => {
       if (!list.some(x => (x.email && x.email === p.email) || (x.name && x.name.toLowerCase() === `${p.first_name} ${p.last_name}`.toLowerCase()))) {
-        list.push({ name: `${p.first_name} ${p.last_name}`, address: p.poi || p.address || '', email: p.email, phone: p.phone || '' })
+        list.push({ name: `${p.first_name} ${p.last_name}`, address:p.poi || p.address || '',email:p.email,phone:p.phone || '' })
       }
     })
-    return list
+    return printParties('buyer',list)
   }
 
   const getSellersList = () => {
+    const outlineFields=sourceFields
     const list: any[] = []
     if (outlineFields.sellerName || outlineFields.sellerAddress || outlineFields.sellerEmail || outlineFields.sellerPhone) {
       list.push({
@@ -87,14 +95,14 @@ export function TransactionDealOutline({ transactionId, parties: propsParties }:
       list.push(...outlineFields.additionalSellers)
     }
     parties.filter((p: any) => p.role === 'seller').forEach((p: any) => {
-      list.push({ name: `${p.first_name || ''} ${p.last_name || ''}`.trim(), address: p.poi || p.address || '', email: p.email, phone: p.phone || '' })
+      list.push({ name: `${p.first_name || ''} ${p.last_name || ''}`.trim(), address:p.poi || p.address || '',email:p.email,phone:p.phone || '' })
     })
     const normalize = (value?: string) => (value || '').trim().replace(/\s+/g, ' ').toLowerCase()
     // Outline entries come first so edited details win over linked contact copies.
-    return list.filter((seller, index) => !list.slice(0, index).some(existing =>
+    return printParties('seller',list.filter((seller, index) => !list.slice(0, index).some(existing =>
       (normalize(seller.email) && normalize(seller.email) === normalize(existing.email)) ||
       (normalize(seller.name) && normalize(seller.name) === normalize(existing.name))
-    ))
+    )))
   }
 
   if (!tx) return null
@@ -145,14 +153,17 @@ export function TransactionDealOutline({ transactionId, parties: propsParties }:
           <div>
             <p className="font-bold border-b border-gray-200 pb-0.5 mb-1 uppercase text-[9px] text-gray-500">Buyer Information</p>
             <p><span className="font-bold">Buyer(s):</span> {getBuyersList().map(b => b.name).filter(Boolean).join(', ') || '—'}</p>
+            {include.buyer && <>
             <p><span className="font-bold">Address(es):</span> {getBuyersList().map(b => b.address).filter(Boolean).join('; ') || '—'}</p>
             <p><span className="font-bold">Email(s):</span> {getBuyersList().map(b => b.email).filter(Boolean).join('; ') || '—'}</p>
             <p><span className="font-bold">Phone(s):</span> {getBuyersList().map(b => b.phone).filter(Boolean).join('; ') || '—'}</p>
+            </>}
           </div>
 
           <div>
             <p className="font-bold border-b border-gray-200 pb-0.5 mb-1 uppercase text-[9px] text-gray-500">Buyer's Attorney</p>
             <p><span className="font-bold">Attorney:</span> {outlineFields.buyerAttorneyName || '—'}</p>
+            {outlineFields.buyerAttorneyFirm && <p><span className="font-bold">Firm:</span> {outlineFields.buyerAttorneyFirm}</p>}
             <p><span className="font-bold">Address:</span> {outlineFields.buyerAttorneyAddress || '—'}</p>
             <p><span className="font-bold">Email:</span> {outlineFields.buyerAttorneyEmail || '—'}</p>
             <p><span className="font-bold">Phone:</span> {outlineFields.buyerAttorneyPhone || '—'}</p>
@@ -165,6 +176,7 @@ export function TransactionDealOutline({ transactionId, parties: propsParties }:
             <p><span className="font-bold">Cell:</span> {outlineFields.sellingAgentCell || '—'}</p>
             <p><span className="font-bold">Email:</span> {outlineFields.sellingAgentEmail || '—'}</p>
             <p><span className="font-bold">License No:</span> {outlineFields.sellingAgentLicense || '—'}</p>
+            {outlineFields.sellingAgentAddress && <p><span className="font-bold">Business Address:</span> {outlineFields.sellingAgentAddress}</p>}
           </div>
 
           {outlineFields.coSellingAgentName && (
@@ -174,6 +186,7 @@ export function TransactionDealOutline({ transactionId, parties: propsParties }:
               <p><span className="font-bold">Cell:</span> {outlineFields.coSellingAgentCell || '—'}</p>
               <p><span className="font-bold">Email:</span> {outlineFields.coSellingAgentEmail || '—'}</p>
               <p><span className="font-bold">License No:</span> {outlineFields.coSellingAgentLicense || '—'}</p>
+            {outlineFields.coSellingAgentAddress && <p><span className="font-bold">Business Address:</span> {outlineFields.coSellingAgentAddress}</p>}
             </div>
           )}
 
@@ -198,7 +211,7 @@ export function TransactionDealOutline({ transactionId, parties: propsParties }:
           <div className="pt-1">
             <p className="font-bold border-b border-gray-200 pb-0.5 mb-1 uppercase text-[9px] text-gray-500">Outline Administration</p>
             <p><span className="font-bold">Prepared By:</span> {outlineFields.preparedBy || '—'}</p>
-            <p><span className="font-bold">Date:</span> {outlineFields.date || '—'}</p>
+            <p><span className="font-bold">Date:</span> {formatDate(outlineFields.date) || '—'}</p>
           </div>
         </div>
 
@@ -207,14 +220,17 @@ export function TransactionDealOutline({ transactionId, parties: propsParties }:
           <div>
             <p className="font-bold border-b border-gray-200 pb-0.5 mb-1 uppercase text-[9px] text-gray-500">Seller Information</p>
             <p><span className="font-bold">Seller(s):</span> {getSellersList().map(s => s.name).filter(Boolean).join(', ') || '—'}</p>
+            {include.seller && <>
             <p><span className="font-bold">Address(es):</span> {getSellersList().map(s => s.address).filter(Boolean).join('; ') || '—'}</p>
             <p><span className="font-bold">Email(s):</span> {getSellersList().map(s => s.email).filter(Boolean).join('; ') || '—'}</p>
             <p><span className="font-bold">Phone(s):</span> {getSellersList().map(s => s.phone).filter(Boolean).join('; ') || '—'}</p>
+            </>}
           </div>
 
           <div>
             <p className="font-bold border-b border-gray-200 pb-0.5 mb-1 uppercase text-[9px] text-gray-500">Seller's Attorney</p>
             <p><span className="font-bold">Attorney:</span> {outlineFields.sellerAttorneyName || '—'}</p>
+            {outlineFields.sellerAttorneyFirm && <p><span className="font-bold">Firm:</span> {outlineFields.sellerAttorneyFirm}</p>}
             <p><span className="font-bold">Address:</span> {outlineFields.sellerAttorneyAddress || '—'}</p>
             <p><span className="font-bold">Email:</span> {outlineFields.sellerAttorneyEmail || '—'}</p>
             <p><span className="font-bold">Phone:</span> {outlineFields.sellerAttorneyPhone || '—'}</p>
@@ -227,6 +243,7 @@ export function TransactionDealOutline({ transactionId, parties: propsParties }:
             <p><span className="font-bold">Cell:</span> {outlineFields.listingAgentCell || '—'}</p>
             <p><span className="font-bold">Email:</span> {outlineFields.listingAgentEmail || '—'}</p>
             <p><span className="font-bold">License No:</span> {outlineFields.listingAgentLicense || '—'}</p>
+            {outlineFields.listingAgentAddress && <p><span className="font-bold">Business Address:</span> {outlineFields.listingAgentAddress}</p>}
           </div>
 
           {outlineFields.coListingAgentName && (
@@ -236,6 +253,7 @@ export function TransactionDealOutline({ transactionId, parties: propsParties }:
               <p><span className="font-bold">Cell:</span> {outlineFields.coListingAgentCell || '—'}</p>
               <p><span className="font-bold">Email:</span> {outlineFields.coListingAgentEmail || '—'}</p>
               <p><span className="font-bold">License No:</span> {outlineFields.coListingAgentLicense || '—'}</p>
+            {outlineFields.coListingAgentAddress && <p><span className="font-bold">Business Address:</span> {outlineFields.coListingAgentAddress}</p>}
             </div>
           )}
 
@@ -253,8 +271,12 @@ export function TransactionDealOutline({ transactionId, parties: propsParties }:
             <p><span className="font-bold">Deposit at signing contract:</span> {outlineFields.depositAmount ? `$${parseFloat(outlineFields.depositAmount).toLocaleString()}` : '—'}</p>
             <p><span className="font-bold">Mortgage Amount:</span> {outlineFields.mortgageAmount ? `$${parseFloat(outlineFields.mortgageAmount).toLocaleString()}` : '—'}</p>
             <p><span className="font-bold">Cash at Closing:</span> {outlineFields.cashAtClosing ? `$${parseFloat(outlineFields.cashAtClosing).toLocaleString()}` : '—'}</p>
-            {outlineFields.mortgageContingencyDate && <p><span className="font-bold">Mortgage Contingency Date:</span> {outlineFields.mortgageContingencyDate}</p>}
-            {(outlineFields.targetClosingDate || tx.target_close_date) && <p><span className="font-bold">Target Closing Date:</span> {outlineFields.targetClosingDate || tx.target_close_date}</p>}
+            {outlineFields.mortgageContingencyDate && <p><span className="font-bold">Mortgage Contingency Date:</span> {formatDate(outlineFields.mortgageContingencyDate)}</p>}
+            {(outlineFields.targetClosingDate || tx.target_close_date) && <p><span className="font-bold">Target Closing Date:</span> {formatDate(outlineFields.targetClosingDate || tx.target_close_date)}</p>}
+            {outlineFields.closingTerms && <p><span className="font-bold">Closing Terms:</span> {outlineFields.closingTerms}</p>}
+            {outlineFields.contingencies && <p><span className="font-bold">Contingencies:</span> {outlineFields.contingencies}</p>}
+            {outlineFields.personalProperty && <p><span className="font-bold">Personal Property:</span> {outlineFields.personalProperty}</p>}
+            {outlineFields.possessionTerms && <p><span className="font-bold">Occupancy / Possession:</span> {outlineFields.possessionTerms}</p>}
           </div>
 
           <div>
@@ -292,12 +314,12 @@ export function TransactionDealOutline({ transactionId, parties: propsParties }:
                     <div key={idx} className="grid grid-cols-2 gap-4 text-xs bg-gray-50/50 p-3 rounded-xl border border-gray-150">
                       <div>
                         <p><span className="font-bold">Buyer #{idx + 1} Name:</span> {b.name || '—'}</p>
-                        <p><span className="font-bold">Address:</span> {b.address || '—'}</p>
+                        {include.buyer && <p><span className="font-bold">Address:</span> {b.address || '—'}</p>}
                       </div>
-                      <div>
+                      {include.buyer && <div>
                         <p><span className="font-bold">Email:</span> {b.email || '—'}</p>
                         <p><span className="font-bold">Phone:</span> {b.phone || '—'}</p>
-                      </div>
+                      </div>}
                     </div>
                   ))}
                 </div>
@@ -312,12 +334,12 @@ export function TransactionDealOutline({ transactionId, parties: propsParties }:
                     <div key={idx} className="grid grid-cols-2 gap-4 text-xs bg-gray-50/50 p-3 rounded-xl border border-gray-150">
                       <div>
                         <p><span className="font-bold">Seller #{idx + 1} Name:</span> {s.name || '—'}</p>
-                        <p><span className="font-bold">Address:</span> {s.address || '—'}</p>
+                        {include.seller && <p><span className="font-bold">Address:</span> {s.address || '—'}</p>}
                       </div>
-                      <div>
+                      {include.seller && <div>
                         <p><span className="font-bold">Email:</span> {s.email || '—'}</p>
                         <p><span className="font-bold">Phone:</span> {s.phone || '—'}</p>
-                      </div>
+                      </div>}
                     </div>
                   ))}
                 </div>

@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
+import { listingDraftPayload, listingCreateError } from '@/domain/listingDraft'
 import {
   X,
   Building2,
@@ -20,20 +21,23 @@ interface ListingDraftModalProps {
 
 const PROPERTY_TYPES = [
   { id: 'Residential', name: 'Residential', icon: '🏠', desc: 'Single-family detached home' },
-  { id: 'Residential', subtype: 'Condominium', name: 'Residential Condo', icon: '🏢', desc: 'Individually owned unit' },
-  { id: 'Residential', subtype: 'Stock Cooperative', name: 'Residential Co-op', icon: '🤝', desc: 'Cooperative share ownership' },
-  { id: 'Residential Income', name: 'Residential Multi 2-4', icon: '🏘', desc: 'Two to four dwelling units' },
+  { id: 'Residential Condo', subtype: 'Condominium', name: 'Residential Condo', icon: '🏢', desc: 'Individually owned unit' },
+  { id: 'Residential Co-op', subtype: 'Stock Cooperative', name: 'Residential Co-op', icon: '🤝', desc: 'Cooperative share ownership' },
+  { id: 'Residential Multi 2-4', name: 'Residential Multi 2-4', icon: '🏘', desc: 'Two to four dwelling units' },
   { id: 'Rental', name: 'Rental', icon: '🔑', desc: 'Lease / rental listing' },
   { id: 'Land', name: 'Land', icon: '🌿', desc: 'Vacant land or lot' },
   { id: 'Commercial Sale', name: 'Commercial Sale', icon: '🏪', desc: 'Commercial property for sale' },
   { id: 'Commercial Lease', name: 'Commercial Lease', icon: '📋', desc: 'Commercial space for lease' },
-  { id: 'Commercial Sale', subtype: 'Multi Family', name: 'Commercial Multi 5+', icon: '🏬', desc: 'Five or more units' },
+  { id: 'Commercial Multi 5+', subtype: 'Multi Family', name: 'Commercial Multi 5+', icon: '🏬', desc: 'Five or more units' },
   { id: 'Business Opportunity', name: 'Business Opportunity', icon: '💼', desc: 'Business for sale / transfer' }
 ]
 
 const PROPERTY_SUBTYPES: Record<string, string[]> = {
   Residential: ['Single Family Residence', 'Condominium', 'Stock Cooperative', 'Townhouse', 'Manufactured Home', 'Mobile Home'],
-  'Residential Income': ['Duplex', 'Triplex', 'Quadruplex', 'Multi Family (2-4 Units)'],
+  'Residential Condo': ['Condominium'],
+  'Residential Co-op': ['Stock Cooperative'],
+  'Commercial Multi 5+': ['Multi Family'],
+  'Residential Multi 2-4': ['Duplex', 'Triplex', 'Quadruplex', 'Multi Family (2-4 Units)'],
   'Commercial Sale': ['Retail', 'Office', 'Industrial', 'Warehouse', 'Mixed Use', 'Multi Family', 'Hotel/Motel', 'Business', 'Unimproved Land'],
   'Commercial Lease': ['Retail', 'Office', 'Industrial', 'Warehouse', 'Mixed Use', 'Multi Family', 'Hotel/Motel', 'Business'],
   'Business Opportunity': ['Retail', 'Office', 'Restaurant/Bar', 'Service', 'Industrial', 'Business'],
@@ -57,6 +61,7 @@ export function ListingDraftModal({
   const [price, setPrice] = useState('')
 
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const submitting = useRef(false)
   const [error, setError] = useState('')
   const [createdListing, setCreatedListing] = useState<{
     id: string
@@ -89,29 +94,19 @@ export function ListingDraftModal({
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (submitting.current) return
     if (!address.trim()) {
       setError('Property address is required.')
       return
     }
 
+    submitting.current = true
     setIsSubmitting(true)
     setError('')
 
     try {
-      const finalName = listingName.trim() || address.trim()
-      const payload = {
-        name: finalName,
-        propertyType: selectedType || 'Residential',
-        data: {
-          propertyType: selectedType || 'Residential',
-          propertySubtype: selectedSubtype,
-          streetAddress: address.trim(),
-          city: city.trim() || 'New York',
-          stateOrProvince: state.trim() || 'NY',
-          postalCode: zip.trim(),
-          listPrice: price ? Number(price) : null
-        }
-      }
+      const payload = listingDraftPayload({ address, name: listingName, propertyType: selectedType, subtype: selectedSubtype, city, state, zip, price })
+      const finalName = payload.name
 
       const res = await fetch('/api/listings', {
         method: 'POST',
@@ -120,11 +115,10 @@ export function ListingDraftModal({
       })
 
       const json = await res.json()
-      if (!res.ok && json.error) {
-        throw new Error(json.error)
-      }
+      if (!res.ok || json.success === false) throw new Error(listingCreateError(json))
 
       const id = json.id || json.data?.id
+      if (!id) throw new Error('The listing may have been created. Check Inventory before retrying.')
       const editUrl = json.editUrl || (json.access?.editToken ? `https://inventory.primeamericarealestate.com/share/edit/${id}/${json.access.editToken}` : `https://inventory.primeamericarealestate.com/listings/${id}`)
       const readOnlyUrl = json.readOnlyUrl || (json.access?.inviteOnlyToken ? `https://inventory.primeamericarealestate.com/share/invite/${id}/${json.access.inviteOnlyToken}` : '')
 
@@ -138,9 +132,10 @@ export function ListingDraftModal({
       setCreatedListing(created)
       setStep(3)
       onSuccess(created)
-    } catch (err: any) {
-      setError(err.message || 'Failed to create listing draft')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to create listing draft')
     } finally {
+      submitting.current = false
       setIsSubmitting(false)
     }
   }
@@ -162,6 +157,7 @@ export function ListingDraftModal({
   }
 
   const handleResetAndClose = () => {
+    if (submitting.current) return
     setStep(1)
     setSelectedType('')
     setSelectedSubtype('')
@@ -264,6 +260,7 @@ export function ListingDraftModal({
                   <input
                     type="text"
                     required
+                    maxLength={240}
                     autoFocus
                     placeholder="e.g. 127-15 Rockaway Blvd, South Ozone Park, NY"
                     value={address}
@@ -285,7 +282,7 @@ export function ListingDraftModal({
                   className="w-full rounded-xl border border-gray-300 px-3 py-2 text-sm focus:border-brand-navy focus:outline-none"
                 />
                 <span className="text-[11px] text-gray-400 mt-0.5 block">
-                  Listing name auto-fills from address and can be modified.
+                  Enter the address manually. Public-record lookup is optional after saving.
                 </span>
               </div>
 
@@ -487,7 +484,7 @@ export function ListingDraftModal({
                   onClick={handleResetAndClose}
                   className="px-5 py-2.5 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-800 text-xs font-bold transition-colors"
                 >
-                  Done & View in MLS Dashboard
+                  Done & View Listings
                 </button>
               </div>
             </div>

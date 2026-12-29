@@ -2,8 +2,7 @@ import { describe, it, expect } from 'vitest'
 
 describe('SSO & Satellite Gateway Contract', () => {
   const appUrls: Record<string, string> = {
-    'prime-america-kb': 'https://prime-america-kb.lama-4db.workers.dev/hub/',
-    'academy': 'https://primeamerica.theceshop.com/real-estate/',
+    'academy': 'https://nyceacademy.com/',
     'inventory': 'https://inventory.primeamericarealestate.com',
     'listing-input': 'https://inventory.primeamericarealestate.com',
     'openhouse': 'https://openhouse.primeamericarealestate.com',
@@ -16,8 +15,7 @@ describe('SSO & Satellite Gateway Contract', () => {
     expect(appUrls['openhouse']).toBe('https://openhouse.primeamericarealestate.com')
     expect(appUrls['brand-hub']).toBe('https://inside.primeamericarealestate.com')
     expect(appUrls['branding-hub']).toBe('https://inside.primeamericarealestate.com')
-    expect(appUrls['prime-america-kb']).toBe('https://prime-america-kb.lama-4db.workers.dev/hub/')
-    expect(appUrls['academy']).toBe('https://primeamerica.theceshop.com/real-estate/')
+    expect(appUrls['academy']).toBe('https://nyceacademy.com/')
   })
 
   it('correctly constructs SSO redirect URL with token parameter', () => {

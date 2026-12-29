@@ -1,5 +1,6 @@
 import { Megaphone, Mail, Download, ExternalLink, Calendar } from 'lucide-react'
 import { Layout } from '@/components/layout/Layout'
+import { toast } from '@/lib/feedback'
 import { AppTile } from '@/components/apps/AppTile'
 import { APP_MODULES, isSubitemVisible, deduplicateAppModules } from '@/utils/constants'
 import { useAuth } from '@/context/AuthContext'
@@ -146,7 +147,7 @@ export function MarketingPage() {
                     <p className="text-[9px] text-gray-400 mt-0.5">{asset.format} • {asset.size}</p>
                   </div>
                   <button
-                    onClick={() => alert(`Downloading brand asset: ${asset.name}`)}
+                    onClick={() => toast.info(`Brand asset "${asset.name}" is available in Branding Hub.`)}
                     className="p-2 text-gray-500 hover:text-gray-900 hover:bg-gray-100 rounded-lg transition-colors"
                     title="Download Asset"
                   >

@@ -19,9 +19,11 @@ function setup() {
  CREATE TABLE notifications(id TEXT PRIMARY KEY,tenant_id TEXT,user_id TEXT,message TEXT,type TEXT,action_url TEXT,created_at TEXT DEFAULT(datetime('now')));
  CREATE TABLE contacts(id TEXT PRIMARY KEY,tenant_id TEXT,assigned_to TEXT);
  INSERT INTO contacts VALUES('existing','t','b');`);
+  sqlite.exec("ALTER TABLE users ADD COLUMN phone TEXT; ALTER TABLE users ADD COLUMN license_number TEXT; ALTER TABLE users ADD COLUMN professional_license_id TEXT;");
   sqlite.exec(
     readFileSync("worker/db/migrations/059_agent_launch.sql", "utf8"),
   );
+  sqlite.exec(readFileSync("worker/db/migrations/065_listing_lead_emails.sql", "utf8"));
   const CRM = {
     fetch: vi.fn(async () =>
       Response.json({ data: { contactId: "contact-a" } }),
@@ -35,6 +37,7 @@ function setup() {
     JWT_SECRET: "test-secret",
     INVENTORY_WORKER_URL: "https://inventory.test",
     INTERNAL_API_SECRET: "test",
+    APP_BASE_URL: "https://workspace.test",
   };
   const pending: Promise<unknown>[] = [];
   const ctx = { waitUntil: (p: Promise<unknown>) => pending.push(p) };

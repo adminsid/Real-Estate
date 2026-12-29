@@ -1,104 +1,94 @@
 import type { Env } from '../index'
-
-type RecordOption = { id: string; label: string; detail: string }
+import type { AuthSession } from './auth'
+import { projectAccess, projectCapabilities } from './operations-access'
+import {
+  connectedRecord,
+  connectionSummary,
+  workspaceJSON,
+  recordId,
+  recordKind,
+  type WorkspaceRead,
+} from './operations-connections'
 export async function searchOperationsRecords(
   request: Request,
   env: Env,
-  session: { userId: string; tenantId: string; role: string },
+  session: AuthSession,
+  read: WorkspaceRead,
 ) {
-  const params = new URL(request.url).searchParams
-  const type = params.get('type'),
-    q = (params.get('q') || '').trim().slice(0, 120),
-    id = params.get('id') || ''
-  if (!['contact', 'listing', 'deal'].includes(type || ''))
-    return Response.json(
-      { success: false, error: 'Choose a record type' },
-      { status: 400 },
+  const reply = (data: unknown, status = 200) =>
+    Response.json(
+      { success: status < 400, ...(status < 400 ? { data } : { error: data }) },
+      { status, headers: { 'Cache-Control': 'private, no-store' } },
     )
-  if (id && !/^[A-Za-z0-9:_-]{1,120}$/.test(id))
-    return Response.json(
-      { success: false, error: 'Invalid record ID' },
-      { status: 400 },
-    )
-  if (!id && q.length < 2)
-    return Response.json({ success: true, data: { records: [] } })
-  let records: RecordOption[]
-  if (type === 'listing') {
-    if (!env.INVENTORY_WORKER_URL)
-      return Response.json(
-        { success: false, error: 'Inventory is unavailable' },
-        { status: 503 },
-      )
-    const response = await fetch(
-      `${env.INVENTORY_WORKER_URL}/api/listings${id ? `/${encodeURIComponent(id)}` : ''}`,
-      {
-        headers: {
-          Authorization: `Bearer ${env.INTERNAL_API_SECRET}`,
-          'X-Tenant-Id': session.tenantId,
-          'X-User-Id': session.userId,
-          'X-User-Role': session.role,
-        },
-      },
-    )
-    if (!response.ok)
-      return Response.json(
-        { success: false, error: 'Unable to load Inventory records' },
-        { status: response.status },
-      )
-    const json = (await response.json()) as {
-      listings?: unknown[]
-      listing?: unknown
-      project?: unknown
-      data?: unknown
-    }
-    const raw = id
-      ? [json.project || json.listing || json.data || json]
-      : json.listings || json.data || json
-    if (!Array.isArray(raw))
-      return Response.json(
-        { success: false, error: 'Unexpected Inventory response' },
-        { status: 502 },
-      )
-    records = raw
-      .filter(
-        (item): item is Record<string, unknown> =>
-          !!item &&
-          typeof item === 'object' &&
-          (!('tenantId' in item) || item.tenantId === session.tenantId),
-      )
-      .map((item) => {
-        const data = (item.data || {}) as Record<string, unknown>
-        return {
-          id: String(item.id || ''),
-          label: String(
-            item.address || data.streetAddress || item.name || 'Listing',
-          ),
-          detail: String(item.city || data.city || ''),
-        }
-      })
-      .filter(
-        (item) =>
-          item.id &&
-          (id ||
-            `${item.label} ${item.detail}`
-              .toLowerCase()
-              .includes(q.toLowerCase())),
-      )
-      .slice(0, 10)
-  } else {
-    const sql =
-      type === 'contact'
-        ? `SELECT id, first_name || ' ' || last_name AS label, COALESCE(email, phone, '') AS detail FROM contacts WHERE tenant_id=? AND is_active=1 AND ${id ? 'id=?' : "(first_name || ' ' || last_name LIKE ? OR email LIKE ? OR phone LIKE ?)"} LIMIT 10`
-        : `SELECT id, name AS label, status AS detail FROM transactions WHERE tenant_id=? AND is_active=1 AND ${id ? 'id=?' : 'name LIKE ?'} LIMIT 10`
-    const query = `%${q}%`
-    records = (
-      await env.DB.prepare(sql)
-        .bind(
-          session.tenantId,
-          ...(id ? [id] : type === 'contact' ? [query, query, query] : [query]),
-        )
-        .all<RecordOption>()
-    ).results
+  if (session.role === 'assistant')
+    return reply('Only the lead or management can link records', 403)
+  const params = new URL(request.url).searchParams,
+    projectId = params.get('projectId')
+  if (projectId) {
+    const access = await projectAccess(env, session, projectId)
+    if (!access) return reply('Project not found', 404)
+    if (!projectCapabilities(session, access.owner_user_id).manage)
+      return reply('Only the lead or management can link records', 403)
   }
-  return Response.json({ success: true, data: { records } })
+  const kind = params.get('type'),
+    id = params.get('id'),
+    q = (params.get('q') || '').trim().slice(0, 120)
+  if (!recordKind(kind) || (id && !recordId(id)))
+    return reply('Choose a valid record', 400)
+  if (id) {
+    const result = await connectedRecord(read, kind, id)
+    if (!result.value)
+      return result.status >= 500
+        ? reply('Record service unavailable', 503)
+        : reply({ records: [] })
+    const summary = connectionSummary(kind, id, result)
+    return reply({
+      records: [{ id, label: summary.label, detail: summary.detail || '' }],
+    })
+  }
+  if (q.length < 2) return reply({ records: [] })
+  const query = new URLSearchParams({
+    q,
+    limit: '10',
+    compact: '1',
+    directory: '1',
+    page: '1',
+  })
+  const result = await workspaceJSON(
+    read,
+    `${kind === 'contact' ? '/api/contacts' : kind === 'listing' ? '/api/listings' : '/api/transactions'}?${query}`,
+  )
+  if (!result.value)
+    return reply(
+      result.status === 403
+        ? 'No access to these records'
+        : 'Record service unavailable',
+      result.status === 403 ? 403 : 503,
+    )
+  const value = result.value as Record<string, unknown>
+  const rows = Array.isArray(value)
+    ? value
+    : kind === 'contact'
+      ? value.contacts
+      : kind === 'listing'
+        ? value.listings
+        : value.transactions
+  if (!Array.isArray(rows))
+    return reply('Record service returned an invalid response', 502)
+  const records = rows
+    .map((row) => ({
+      id: String(row.id || ''),
+      label:
+        kind === 'contact'
+          ? `${row.first_name || row.firstName || ''} ${row.last_name || row.lastName || ''}`.trim()
+          : String(row.address || row.name || ''),
+      detail: String(row.status || row.email || ''),
+    }))
+    .filter(
+      (row) =>
+        recordId(row.id) &&
+        `${row.label} ${row.detail}`.toLowerCase().includes(q.toLowerCase()),
+    )
+    .slice(0, 10)
+  return reply({ records })
 }

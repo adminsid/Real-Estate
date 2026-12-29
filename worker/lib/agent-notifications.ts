@@ -37,6 +37,7 @@ export async function notifyAgent(
     message: string;
     path: string;
     origin: string;
+    email?: boolean;
   },
 ) {
   const { id, tenantId, userId, category, message, path, origin } = input;
@@ -46,7 +47,7 @@ export async function notifyAgent(
         `INSERT OR IGNORE INTO notifications(id,tenant_id,user_id,message,type,action_url) VALUES(?,?,?,?,?,?)`,
       )
       .bind(id, tenantId, userId, message, category, path),
-    db
+    ...(input.email === false ? [] : [db
       .prepare(
         `INSERT OR IGNORE INTO notification_email_jobs(id,tenant_id,user_id,category,subject,message,action_url) VALUES(?,?,?,?,?,?,?)`,
       )
@@ -60,7 +61,7 @@ export async function notifyAgent(
           : "Listing inquiry needs broker review",
         message,
         origin + path,
-      ),
+      )]),
   ]);
 }
 interface MailEnv {

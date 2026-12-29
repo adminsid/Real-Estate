@@ -1,13 +1,15 @@
+import { useWorkspaceDateTime } from '@/hooks/useWorkspaceDateTime'
 import { useEffect, useState } from 'react'
 import { Calendar, Smartphone } from 'lucide-react'
 import clsx from 'clsx'
 import { apiFetch } from '@/utils/api'
-import { newYorkInstant } from './ListingInquiriesPanel'
+import { newYorkInstant } from './crm-showing-time'
 
 type Contact = {id:string;first_name:string;last_name:string;email?:string|null}
 type Props = {listing:{id:string;name?:string;address?:string};agentName?:string;onClose:()=>void;onViewHistory:()=>void}
 const inputClass = 'w-full rounded-xl border border-gray-200 px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-brand-navy bg-white'
 export function ShowingSchedulerModal({listing,agentName,onClose,onViewHistory}:Props) {
+  const { formatDate, formatTime } = useWorkspaceDateTime()
   const today = new Intl.DateTimeFormat('sv-SE',{timeZone:'America/New_York'}).format(new Date())
   const [showingForm,setShowingForm]=useState({buyerName:'',shownAt:'',feedback:''})
   const [showingTab,setShowingTab]=useState<'schedule'|'log'>('schedule')
@@ -54,7 +56,8 @@ export function ShowingSchedulerModal({listing,agentName,onClose,onViewHistory}:
           })
         }
         const timeSlots = ['09:00', '10:00', '11:00', '12:00', '13:00', '14:00', '15:00', '16:00', '17:00', '18:00']
-        const confirmMessage = `Hi ${showingForm.buyerName || 'Client'}, confirming our showing of ${listing?.name || listing?.address || 'property'} scheduled for ${selectedDateStr} at ${selectedTimeStr}. See you there! — ${agentName || 'Agent'}`
+        const selectedInstant = `${selectedDateStr}T${selectedTimeStr}`
+        const confirmMessage = `Hi ${showingForm.buyerName || 'Client'}, confirming our showing of ${listing?.name || listing?.address || 'property'} scheduled for ${formatDate(selectedDateStr)} at ${formatTime(selectedInstant)} ET. See you there! — ${agentName || 'Agent'}`
 
         return (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 overflow-y-auto" onClick={close}>
@@ -142,11 +145,7 @@ export function ShowingSchedulerModal({listing,agentName,onClose,onViewHistory}:
                     <div className="grid grid-cols-4 gap-1.5">
                       {timeSlots.map((ts) => {
                         const isSelected = selectedTimeStr === ts
-                        const [hour, min] = ts.split(':')
-                        const hr = parseInt(hour)
-                        const ampm = hr >= 12 ? 'PM' : 'AM'
-                        const hr12 = hr % 12 === 0 ? 12 : hr % 12
-                        const displayTime = `${hr12}:${min} ${ampm}`
+                        const displayTime = formatTime(`2000-01-01T${ts}`)
 
                         return (
                           <button

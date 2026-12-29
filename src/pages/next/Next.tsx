@@ -1,7 +1,9 @@
+import { useWorkspaceDateTime } from '@/hooks/useWorkspaceDateTime'
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { Layout } from '@/components/layout/Layout'
 import { apiFetch } from '@/utils/api'
+import { confirmAction } from '@/lib/feedback'
 import { importNextJourneys, newSellerJourney, nextGateway, nextProgress,
   type NextDocument, type NextJourney, type NextSummary, type NextComment, type NextMember } from '@/domain/next'
 import { NextRecords } from './NextRecords'
@@ -13,6 +15,7 @@ function download(name:string,data:unknown) {
   const a=document.createElement('a');a.href=url;a.download=name;a.click();URL.revokeObjectURL(url)
 }
 export function NextPage() {
+  const { formatDate, formatDateTime } = useWorkspaceDateTime()
   const {id}=useParams();const navigate=useNavigate();const [params]=useSearchParams()
   const [list,setList]=useState<NextSummary[]>([]),[journey,setJourney]=useState<NextJourney|null>(null)
   const [doc,setDoc]=useState<NextDocument|null>(null),[dirty,setDirty]=useState(false),[busy,setBusy]=useState(false)
@@ -86,18 +89,22 @@ export function NextPage() {
   const editMilestone=(mid:string,patch:Record<string,unknown>)=>{if(doc)update({...doc,phases:doc.phases.map(p=>({...p,milestones:p.milestones.map(m=>m.id===mid?{...m,...patch}:m)}))})}
   const editOutcome=(oid:string,patch:Record<string,unknown>)=>{if(doc)update({...doc,phases:doc.phases.map(p=>({...p,milestones:p.milestones.map(m=>({...m,outcomes:m.outcomes.map(o=>o.id===oid?{...o,...patch}:o)}))}))})}
   const removeMilestone=(mid:string)=>{
-    if(!doc||!window.confirm('Delete this milestone and its outcomes? Earlier comments will remain in history.'))return
-    update({...doc,phases:doc.phases.map(p=>({...p,milestones:p.milestones.filter(m=>m.id!==mid)}))})
+    if(!doc)return
+    void confirmAction('Delete this milestone and its outcomes? Earlier comments will remain in history.').then((ok)=>{
+      if(ok)update({...doc,phases:doc.phases.map(p=>({...p,milestones:p.milestones.filter(m=>m.id!==mid)}))})
+    })
   }
   const removeOutcome=(oid:string)=>{
-    if(!doc||!window.confirm('Delete this outcome? Earlier comments will remain in history.'))return
-    update({...doc,phases:doc.phases.map(p=>({...p,milestones:p.milestones.map(m=>({...m,outcomes:m.outcomes.filter(o=>o.id!==oid)}))}))})
+    if(!doc)return
+    void confirmAction('Delete this outcome? Earlier comments will remain in history.').then((ok)=>{
+      if(ok)update({...doc,phases:doc.phases.map(p=>({...p,milestones:p.milestones.map(m=>({...m,outcomes:m.outcomes.filter(o=>o.id!==oid)}))}))})
+    })
   }
   const open=(m:typeof modal)=>{setSearch('');setModal(m);if(m==='team'&&journey)setMemberIds(journey.members.map(u=>u.id))}
   return <Layout title="Next · Seller Journey"><div className="next-app">
     <header className="next-topbar"><div className="next-bar-inner">
       <div className="next-brand"><span className="next-logo">N</span><strong>Next</strong><small>by Prime America Real Estate</small></div>
-      <label>Journey <select aria-label="Journey" value={id||''} onChange={e=>{if(!dirty||window.confirm('Discard unsaved changes and switch journeys?')){setDirty(false);navigate(e.target.value?`/next/${e.target.value}`:'/next')}}}>
+      <label>Journey <select aria-label="Journey" value={id||''} onChange={e=>{const nextVal=e.target.value;if(!dirty){setDirty(false);navigate(nextVal?`/next/${nextVal}`:'/next');return}void confirmAction({title:'Discard unsaved changes?',message:'Discard unsaved changes and switch journeys?',confirmLabel:'Discard',tone:'danger'}).then((ok)=>{if(ok){setDirty(false);navigate(nextVal?`/next/${nextVal}`:'/next')}})}}>
         <option value="">Select a journey</option>{list.map(j=><option key={j.id} value={j.id}>{j.name}</option>)}
       </select></label>
       <button className="next-btn solid" disabled={busy||dirty} onClick={()=>open('new')}>＋ New Journey</button>
@@ -117,7 +124,7 @@ export function NextPage() {
       {!id&&<><button className="next-btn solid" onClick={()=>open('new')}>＋ New seller journey</button><div className="next-journey-list">{list.map(j=><Link to={`/next/${j.id}`} key={j.id}>{j.name}<small>{j.done} / {j.total} outcomes completed</small></Link>)}</div></>}
     </div>:<>
       <section className="next-hero"><div className="next-hero-row"><input aria-label="Journey title" value={doc.name} maxLength={200} disabled={!journey?.canWrite||busy} onChange={e=>update({...doc,name:e.target.value})}/><span className="next-status">{progress.percent===100?'✓ Complete':`${progress.percent}% complete`}</span></div>
-        <small>Started {journey&&new Date(journey.createdAt+'Z').toLocaleDateString()} · Seller workflow</small>
+        <small>Started {journey&&formatDate(journey.createdAt+'Z')} · Seller workflow</small>
         <textarea aria-label="Journey description" value={doc.description} disabled={!journey?.canWrite||busy} rows={2} onChange={e=>update({...doc,description:e.target.value})}/>
         <div className="next-progress"><span>{progress.done} of {progress.total} outcomes completed ({progress.percent}%)</span><progress max={progress.total||1} value={progress.done}/></div>
         <div className="next-toolbar"><span>{journey?.members.map(m=>m.name).join(' · ')}</span><div>
@@ -141,11 +148,11 @@ export function NextPage() {
               <input aria-label={`Complete ${o.name}`} type="checkbox" checked={o.done} disabled={!!o.gateway||!!o.notApplicable} onChange={e=>editOutcome(o.id,{done:e.target.checked})}/>
               <div className="next-outcome-body"><div className="next-outcome-title"><input aria-label={`Outcome name: ${o.name}`} value={o.name} onChange={e=>editOutcome(o.id,{name:e.target.value})}/>{o.star&&<span className="next-star">*</span>}<button title="Hide outcome" onClick={()=>editOutcome(o.id,{hidden:true})}>◉</button>{!o.gateway&&<button type="button" title="Delete outcome" onClick={()=>removeOutcome(o.id)}>×</button>}</div>
                 {o.gateway&&<small>Updated from the Offers log. Acceptance does not change MLS or transaction stage.</small>}
-                <details className="next-outcome-details" open={params.get('outcome')===o.id}><summary>{o.assigneeId?journey?.members.find(u=>u.id===o.assigneeId)?.name||'Former team member':'Assign & discuss'}{o.dueDate?` · Due ${o.dueDate}`:''}{o.notApplicable?' · Not applicable':''}{comments.some(c=>c.outcome_id===o.id)?` · ${comments.filter(c=>c.outcome_id===o.id).length} comments`:''}</summary>
+                <details className="next-outcome-details" open={params.get('outcome')===o.id}><summary>{o.assigneeId?journey?.members.find(u=>u.id===o.assigneeId)?.name||'Former team member':'Assign & discuss'}{o.dueDate?` · Due ${formatDate(o.dueDate)}`:''}{o.notApplicable?' · Not applicable':''}{comments.some(c=>c.outcome_id===o.id)?` · ${comments.filter(c=>c.outcome_id===o.id).length} comments`:''}</summary>
                   <label>Description<textarea value={o.description} onChange={e=>editOutcome(o.id,{description:e.target.value})}/></label>
                   <div className="next-grid"><label>Assigned to<select value={o.assigneeId||''} onChange={e=>editOutcome(o.id,{assigneeId:e.target.value})}><option value="">Unassigned</option>{journey?.members.map(u=><option key={u.id} value={u.id}>{u.name}</option>)}</select></label><label>Due date<input type="date" value={o.dueDate||''} onChange={e=>editOutcome(o.id,{dueDate:e.target.value})}/></label></div>
                   {!o.gateway&&<label>Not applicable — optional reason<input value={o.notApplicable||''} placeholder="Leave blank if this outcome applies" onChange={e=>editOutcome(o.id,{notApplicable:e.target.value,done:e.target.value?false:o.done})}/></label>}
-                  <div className="next-comments">{comments.filter(c=>c.outcome_id===o.id).map(c=><div key={c.id}><strong>{c.user_name}</strong><small>{new Date(c.created_at+'Z').toLocaleString()}</small><p>{c.body}</p></div>)}</div>
+                  <div className="next-comments">{comments.filter(c=>c.outcome_id===o.id).map(c=><div key={c.id}><strong>{c.user_name}</strong><small>{formatDateTime(c.created_at+'Z')}</small><p>{c.body}</p></div>)}</div>
                   <form onSubmit={e=>{e.preventDefault();const form=e.currentTarget;const body=String(new FormData(form).get('comment')||'');void run(async()=>{
                     await apiFetch(`/api/next/journeys/${id}/comments`,{method:'POST',body:JSON.stringify({outcomeId:o.id,body})});setComments(await apiFetch(`/api/next/journeys/${id}/comments`));form.reset()
                   })}}><label>Comment<textarea name="comment" required maxLength={5000}/></label><button className="next-btn ghost" disabled={dirty}>Post comment</button>{dirty&&<small>Save changes before posting a comment.</small>}</form>
@@ -163,7 +170,7 @@ export function NextPage() {
           </fieldset>
         </>}
         {journey&&(view==='offers'||view==='showings')&&<NextRecords key={`${id}-${view}`} kind={view} journey={journey} disabled={dirty||busy} onSaved={j=>{adopt(j);void refreshList()}}/>}
-        {comments.some(c=>!doc.phases.some(p=>p.milestones.some(m=>m.outcomes.some(o=>o.id===c.outcome_id))))&&<details className="next-hidden"><summary>Comments from earlier checklist versions</summary><div className="next-comments">{comments.filter(c=>!doc.phases.some(p=>p.milestones.some(m=>m.outcomes.some(o=>o.id===c.outcome_id)))).map(c=><div key={c.id}><strong>{c.user_name}</strong><small>{new Date(c.created_at+'Z').toLocaleString()}</small><p>{c.body}</p></div>)}</div></details>}
+        {comments.some(c=>!doc.phases.some(p=>p.milestones.some(m=>m.outcomes.some(o=>o.id===c.outcome_id))))&&<details className="next-hidden"><summary>Comments from earlier checklist versions</summary><div className="next-comments">{comments.filter(c=>!doc.phases.some(p=>p.milestones.some(m=>m.outcomes.some(o=>o.id===c.outcome_id)))).map(c=><div key={c.id}><strong>{c.user_name}</strong><small>{formatDateTime(c.created_at+'Z')}</small><p>{c.body}</p></div>)}</div></details>}
       </main>
     </>}
     {modal&&<div className="next-overlay" onClick={e=>{if(e.target===e.currentTarget)setModal(null)}}><section className="next-modal" role="dialog" aria-modal="true" aria-label={modal==='new'?'Create a new journey':modal==='team'?'Journey team':modal==='reset'?'Reset journey':'Linked records'}>

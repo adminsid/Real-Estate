@@ -1,9 +1,12 @@
-import { useState, useEffect, useMemo } from 'react'
+import { workspaceDateTime } from '@/utils/workspace-date-time'
+import { useState, useMemo, useEffect } from 'react'
+import { apiFetch } from '@/utils/api'
 import { useAuth } from '@/context/AuthContext'
 import { useTransactionDetail } from './TransactionContext'
 import { Plus, Trash2, Printer, X, Loader2, FileText, AlertCircle } from 'lucide-react'
 import clsx from 'clsx'
 import { getLocalDateString } from '@/utils/date'
+import { acceptedOfferDealPatch, parseDealOutline } from '@/domain/offer-outline'
 
 function AutocompleteInput({
   placeholder,
@@ -79,14 +82,6 @@ const fmtMoney = (v: any) => {
   return n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 }
 
-const fmtDateMDY = (v: any) => {
-  if (!v) return ''
-  const s = String(v).trim()
-  const m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/)
-  if (m) return `${Number(m[2])}/${Number(m[3])}/${m[1]}`
-  return s
-}
-
 const blankIfEmpty = (v: any) => {
   if (v === undefined || v === null) return ''
   const s = String(v).trim()
@@ -98,6 +93,7 @@ const calcCashClosing = (p: any, c: any, m: any) => Math.max(0, Number(p || 0) -
 
 export function TransactionOffersTab() {
   const { user, branding } = useAuth()
+  const { formatDate } = workspaceDateTime(branding?.dateFormat, branding?.timeFormat)
   const {
     id,
     data,
@@ -119,32 +115,41 @@ export function TransactionOffersTab() {
 
   // Offers tab component states
   const [showCreateOfferModal, setShowCreateOfferModal] = useState(false)
+  const [connectOffers,setConnectOffers]=useState<{id:string;name:string;payload:string}[]>([])
+  const [selectedConnectOffer,setSelectedConnectOffer]=useState('')
+  useEffect(()=>{let active=true;void apiFetch<{inputs:{id:string;name:string;kind:string;payload:string}[]}>('/api/connect/inputs?includeReviewed=1').then(value=>{if(active)setConnectOffers(value.inputs.filter(item=>item.kind==='offer'))}).catch(()=>undefined);return()=>{active=false}},[])
   const [showPrintOfferModal, setShowPrintOfferModal] = useState(false)
   const [selectedOffer, setSelectedOffer] = useState<any>(null)
-  const [showDocuSignModal, setShowDocuSignModal] = useState(false)
-  const [docuSignStep, setDocuSignStep] = useState<'prepare' | 'signing' | 'completed'>('prepare')
-  const [signerEmail, setSignerEmail] = useState('')
-  const [signerName, setSignerName] = useState('')
-  const [isSigningAdopted, setIsSigningAdopted] = useState(false)
-  const [isSubmittingSignature, setIsSubmittingSignature] = useState(false)
+  const [editingOfferId, setEditingOfferId] = useState<string | null>(null)
   const [isGenerating, setIsGenerating] = useState(false)
   const [generateError, setGenerateError] = useState('')
 
-  // Independent fetch of outline fields for print letterhead purposes
-  const [outlineFields, setOutlineFields] = useState<any>({})
-  useEffect(() => {
-    async function loadOutline() {
-      try {
-        const res = await fetch(`/api/transactions/${id}`)
-        const json = await res.json()
-        if (json.success && json.data.transaction.parties_involved) {
-          const pi = json.data.transaction.parties_involved
-          if (pi.startsWith('{')) setOutlineFields(JSON.parse(pi))
-        }
-      } catch { /* Ignore unavailable outline data. */ }
+  const [syncingOfferId, setSyncingOfferId] = useState<string | null>(null)
+  const [syncMessage, setSyncMessage] = useState('')
+  const outlineFields = useMemo(() => parseDealOutline(tx?.parties_involved), [tx?.parties_involved]) as any
+
+  const syncOfferToOutline = async (offer: any) => {
+    if (syncingOfferId) return
+    if (offer.status !== 'accepted' && !confirm('Accept this offer and copy its details into the deal outline? Contract execution remains a separate step.')) return
+    setSyncingOfferId(offer.id)
+    setSyncMessage('')
+    try {
+      const saved = offer.status === 'accepted' ? offer : await handleSaveOffer({ ...offer, status: 'accepted' })
+      if (!saved) {
+        setSyncMessage('Unable to accept the offer. Please try again.')
+        return
+      }
+      const synced = await handleUpdateDetails(acceptedOfferDealPatch(saved, tx, getLocalDateString()))
+      await fetchOffers()
+      setSyncMessage(synced
+        ? 'Accepted offer synced to the deal outline. Confirm the executed contract separately in Financials.'
+        : 'The offer is accepted, but the outline could not be synced. Reload the deal and use Sync to Outline to retry.')
+    } catch {
+      setSyncMessage('Unable to sync the offer. Reload the deal and use Sync to Outline to retry.')
+    } finally {
+      setSyncingOfferId(null)
     }
-    loadOutline()
-  }, [id])
+  }
 
   const [offerForm, setOfferForm] = useState<any>({
     offerType: 'sales_agreement',
@@ -171,11 +176,11 @@ export function TransactionOffersTab() {
     loanOfficerPhone: '',
     loanOfficerEmail: '',
     loanOfficerAddress: '',
-    attorneyName: '',
-    attorneyFirm: '',
-    attorneyPhone: '',
-    attorneyEmail: '',
-    attorneyAddress: '',
+    buyerAttorneyName: '',
+    buyerAttorneyFirm: '',
+    buyerAttorneyPhone: '',
+    buyerAttorneyEmail: '',
+    buyerAttorneyAddress: '',
     buyerAgentName: '',
     sellerAgentName: '',
     sellerAgentTel: '',
@@ -196,6 +201,9 @@ export function TransactionOffersTab() {
   }
 
   const handleOpenCreateOfferModal = () => {
+    setSyncMessage('')
+    setEditingOfferId(null)
+    setGenerateError('')
     const buyers = getBuyersList()
     const sellers = getSellersList()
     const defaultPrice = Number(tx?.price || outlineFields?.sellingPrice || 2000000)
@@ -233,11 +241,11 @@ export function TransactionOffersTab() {
       loanOfficerPhone: outlineFields?.loanOfficerPhone || '',
       loanOfficerEmail: outlineFields?.loanOfficerEmail || '',
       loanOfficerAddress: outlineFields?.mortgageOfficerAddress || '',
-      attorneyName: outlineFields?.buyerAttorneyName || '',
-      attorneyFirm: outlineFields?.buyerAttorneyFirm || '',
-      attorneyPhone: outlineFields?.buyerAttorneyPhone || '',
-      attorneyEmail: outlineFields?.buyerAttorneyEmail || '',
-      attorneyAddress: outlineFields?.buyerAttorneyAddress || '',
+      buyerAttorneyName: outlineFields?.buyerAttorneyName || '',
+      buyerAttorneyFirm: outlineFields?.buyerAttorneyFirm || '',
+      buyerAttorneyPhone: outlineFields?.buyerAttorneyPhone || '',
+      buyerAttorneyEmail: outlineFields?.buyerAttorneyEmail || '',
+      buyerAttorneyAddress: outlineFields?.buyerAttorneyAddress || '',
       buyerAgentName: user?.name || '',
       sellerAgentName: resolvedSellerAgentName,
       sellerAgentTel: resolvedSellerAgentTel,
@@ -246,6 +254,17 @@ export function TransactionOffersTab() {
       status: 'pending'
     })
     setShowCreateOfferModal(true)
+  }
+  const useConnectOffer=()=>{
+    const selected=connectOffers.find(item=>item.id===selectedConnectOffer)
+    if(!selected)return
+    let proposal:Record<string,unknown>;try{proposal=JSON.parse(selected.payload)}catch{return}
+    handleOpenCreateOfferModal()
+    setOfferForm((current:any)=>({...current,purchaserName:String(proposal.clientName||selected.name),
+      propertyAddress:typeof proposal.property==='string'&&!/^https?:/.test(proposal.property)?proposal.property:current.propertyAddress,
+      purchasePrice:Number(proposal.price)||0,downPaymentAmount:'',downPaymentPercent:'',mortgageAmount:'',cashOnClosing:'',possessionDate:'',
+      closingDate:'',contingencies:'',buyerBrokerCommission:'',sourceConnectInputId:selected.id,clientNotes:String(proposal.notes||'')}))
+    setSyncMessage('Client-proposed details loaded for review. Confirm financing, dates, contingencies, and compensation before saving or sending.'+(proposal.notes?' Client notes: '+String(proposal.notes):''))
   }
 
   const handlePrintOfferDocument = (off: any) => {
@@ -337,12 +356,15 @@ export function TransactionOffersTab() {
         </div>
         <button
           onClick={handleOpenCreateOfferModal}
-          disabled={!canEdit}
+          disabled={!canEdit || syncingOfferId !== null}
           className="inline-flex items-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs px-3.5 py-2 rounded-xl shadow-sm disabled:opacity-50"
         >
           <Plus className="h-4 w-4" /> New Offer
         </button>
       </div>
+
+      {syncMessage ? <p role="status" className="rounded-xl border border-blue-100 bg-blue-50 p-3 text-sm text-blue-800">{syncMessage}</p> : null}
+      {connectOffers.length>0&&<section className="rounded-xl border border-teal-100 bg-teal-50 p-3"><label className="text-sm font-semibold text-teal-900">Client inputs from Connect<select className="mt-2 block w-full rounded-lg border border-gray-200 bg-white p-2 text-sm" value={selectedConnectOffer} onChange={e=>setSelectedConnectOffer(e.target.value)}><option value="">Choose client-proposed offer details</option>{connectOffers.map(item=>{let price='';try{price=Number(JSON.parse(item.payload).price).toLocaleString()}catch{}return <option key={item.id} value={item.id}>{item.name} · ${price}</option>})}</select></label><button type="button" disabled={!selectedConnectOffer||!canEdit} className="mt-3 rounded-lg bg-teal-900 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50" onClick={useConnectOffer}>Prefill draft for review</button></section>}
 
       {offers.length === 0 ? (
         <p className="text-sm text-gray-500 text-center py-6">No offers logged yet.</p>
@@ -355,7 +377,7 @@ export function TransactionOffersTab() {
                   {off.purchaserName || 'Purchaser'} Offer — ${Number(off.purchasePrice || 0).toLocaleString()}
                 </p>
                 <p className="text-[10px] text-gray-400 mt-0.5">
-                  Type: {off.offerType === 'sales_agreement' ? 'Sales Agreement' : 'LOI'} • Date: {off.offerDate}
+                  Type: {off.offerType === 'sales_agreement' ? 'Sales Agreement' : 'LOI'} • Date: {formatDate(off.offerDate)}
                 </p>
               </div>
               <div className="flex items-center gap-2 flex-wrap">
@@ -367,63 +389,46 @@ export function TransactionOffersTab() {
                 </button>
 
                 {/* Accept Offer Action */}
-                {off.status !== 'accepted' ? (
+                {canEdit && off.status !== 'accepted' ? (
                   <button
-                    onClick={async () => {
-                      if (!confirm('Are you sure you want to accept this offer? Contract execution remains a separate step.')) return
-                      const updatedOffer = { ...off, status: 'accepted' }
-                      await handleSaveOffer(updatedOffer)
-                      await handleUpdateDetails({
-                        status: tx.status === 'lead' ? 'offer_received' : tx.status,
-                        offer_accepted_date: off.offerDate || new Date().toISOString().slice(0, 10),
-                        offer_date: off.offerDate || null,
-                        pending_date: off.offerDate || null,
-                        home_inspection_date: off.inspectionDate || null,
-                        inspection_deadline: off.inspectionDeadline || null,
-                        appraisal_date: off.appraisalDeadline || null,
-                        possession_date: off.possessionDate || null,
-                        escrow_date: off.escrowDate || null
-                      })
-                      alert('Offer accepted. Confirm the executed contract separately in Financials.')
-                      fetchOffers()
-                    }}
+                    disabled={syncingOfferId !== null}
+                    onClick={() => void syncOfferToOutline(off)}
                     className="inline-flex items-center gap-1 text-xs font-bold bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 text-emerald-700 px-3 py-1.5 rounded-lg"
                   >
-                    Accept & Sync
+                    {syncingOfferId === off.id ? 'Syncing…' : 'Accept & Sync'}
                   </button>
-                ) : (
+                ) : off.status === 'accepted' ? (
                   <span className="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-1.5 rounded-lg">
                     Accepted ✓
                   </span>
-                )}
+                ) : null}
 
-                {/* DocuSign Action */}
-                {!off.isSigned ? (
-                  <button
-                    onClick={() => {
-                      setSelectedOffer(off)
-                      setSignerName(off.purchaserName || '')
-                      setSignerEmail(outlineFields?.buyerEmail || '')
-                      setDocuSignStep('prepare')
-                      setIsSigningAdopted(false)
-                      setShowDocuSignModal(true)
-                    }}
-                    className="inline-flex items-center gap-1 text-xs font-bold bg-blue-50 border border-blue-200 hover:bg-blue-100 text-blue-700 px-3 py-1.5 rounded-lg"
-                  >
-                    🖋️ DocuSign
-                  </button>
-                ) : (
-                  <span className="text-xs font-bold text-blue-700 bg-blue-50 border border-blue-200 px-3 py-1.5 rounded-lg" title={`Signed by ${off.signerName} (${off.signerEmail})`}>
-                    Signed ✓
-                  </span>
-                )}
+                {canEdit && off.status === 'accepted' && <button
+                  disabled={syncingOfferId !== null}
+                  onClick={() => void syncOfferToOutline(off)}
+                  className="inline-flex items-center gap-1 text-xs font-semibold bg-white border border-gray-200 hover:bg-gray-100 disabled:opacity-50 text-gray-700 px-3 py-1.5 rounded-lg"
+                >{syncingOfferId === off.id ? 'Syncing…' : 'Sync to Outline'}</button>}
 
-                <button
+                {canEdit && <button
+                  disabled={syncingOfferId !== null}
+                  onClick={() => {
+                    setEditingOfferId(off.id)
+                    setSyncMessage('')
+                    setOfferForm(structuredClone(off))
+                    setGenerateError('')
+                    setShowCreateOfferModal(true)
+                  }}
+                  className="inline-flex items-center gap-1 text-xs font-semibold bg-white border border-gray-200 hover:bg-gray-100 text-gray-700 px-3 py-1.5 rounded-lg"
+                >Edit Offer</button>}
+
+                {canEdit && <button
+                  aria-label="Delete offer"
+                  disabled={syncingOfferId !== null}
                   onClick={() => handleDeleteOffer(off.id)}
                   className="p-2 text-gray-400 hover:text-red-600 rounded-lg animate-pulse"
                 >
                   <Trash2 className="h-4 w-4" />
-                </button>
+                </button>}
               </div>
             </div>
           ))}
@@ -435,9 +440,11 @@ export function TransactionOffersTab() {
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 overflow-y-auto">
           <div className="bg-white rounded-3xl w-full max-w-xl p-6 space-y-4">
             <div className="flex justify-between items-center border-b pb-3">
-              <h3 className="font-bold text-gray-900 text-sm">Create Offer Document</h3>
+              <h3 className="font-bold text-gray-900 text-sm">{editingOfferId ? 'Edit Offer Document' : 'Create Offer Document'}</h3>
               <button onClick={() => setShowCreateOfferModal(false)} className="text-gray-400">✕</button>
             </div>
+
+            {offerForm.sourceConnectInputId && <div className="rounded-xl bg-teal-50 p-3 text-xs text-teal-900"><strong>Client proposal from Connect</strong><p>Review all terms before saving. Financing and other unconfirmed terms require your input.</p>{offerForm.clientNotes && <p className="mt-2 whitespace-pre-wrap">{offerForm.clientNotes}</p>}</div>}
 
             {generateError && (
               <div className="p-3 bg-red-50 border border-red-200 text-red-700 text-xs font-semibold rounded-xl flex items-center gap-2">
@@ -458,10 +465,10 @@ export function TransactionOffersTab() {
                     setShowCreateOfferModal(false)
                     setShowPrintOfferModal(true)
                   } else {
-                    setGenerateError('Failed to generate offer. Please verify deal details.')
+                    setGenerateError('Failed to save offer. Please verify deal details.')
                   }
                 } catch (err: any) {
-                  setGenerateError(err.message || 'An error occurred while generating the offer.')
+                  setGenerateError(err.message || 'An error occurred while saving the offer.')
                 } finally {
                   setIsGenerating(false)
                 }
@@ -848,7 +855,7 @@ export function TransactionOffersTab() {
                 className="w-full bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white p-2.5 rounded-xl font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors shadow-sm"
               >
                 {isGenerating ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileText className="h-4 w-4" />}
-                {isGenerating ? 'Generating Offer Document...' : 'Generate Offer'}
+                {isGenerating ? 'Saving Offer…' : editingOfferId ? 'Save Offer Changes' : 'Generate Offer'}
               </button>
             </form>
           </div>
@@ -916,7 +923,7 @@ export function TransactionOffersTab() {
                       {/* Date */}
                       <div className="flex items-end">
                         <span className="font-serif">Date:&nbsp;</span>
-                        <span className="border-b border-gray-900 pb-0.5 inline-block w-48 text-center font-semibold">{fmtDateMDY(selectedOffer.offerDate)}</span>
+                        <span className="border-b border-gray-900 pb-0.5 inline-block w-48 text-center font-semibold">{formatDate(selectedOffer.offerDate)}</span>
                       </div>
 
                       {/* Purchaser & Seller */}
@@ -1140,7 +1147,7 @@ export function TransactionOffersTab() {
                       <li className="flex items-center"><span className="w-4">•</span> <span className="w-36">Purchase Price:</span> <span>${Number(selectedOffer.purchasePrice || 0).toLocaleString()}</span></li>
                       <li className="flex items-center"><span className="w-4">•</span> <span className="w-36">Down Payment:</span> <span>${Number(selectedOffer.downPaymentAmount || 0).toLocaleString()} ({selectedOffer.downPaymentPercent || 50}%)</span></li>
                       <li className="flex items-center"><span className="w-4">•</span> <span className="w-36">Mortgage Amount:</span> <span>${Number(selectedOffer.mortgageAmount || 0).toLocaleString()}</span></li>
-                      <li className="flex items-center"><span className="w-4">•</span> <span className="w-36">Closing Date:</span> <span>{selectedOffer.closingDate}</span></li>
+                      <li className="flex items-center"><span className="w-4">•</span> <span className="w-36">Closing Date:</span> <span>{formatDate(selectedOffer.closingDate)}</span></li>
                       <li className="flex items-center"><span className="w-4">•</span> <span className="w-36">Contingencies:</span> <span>{selectedOffer.contingencies}</span></li>
                     </ul>
 
@@ -1155,11 +1162,11 @@ export function TransactionOffersTab() {
                       <li className="flex items-center"><span className="w-4">•</span> <span className="w-20">Address:</span> <span>{selectedOffer.loanOfficerAddress || 'N/A'}</span></li>
                     </ul>
 
-                    <p>For the legal aspects, please send the contract of sale to my attorney, <strong>{selectedOffer.attorneyName || 'N/A'}</strong> at <strong>{selectedOffer.attorneyFirm || 'N/A'}</strong></p>
+                    <p>For the legal aspects, please send the contract of sale to my attorney, <strong>{selectedOffer.buyerAttorneyName || selectedOffer.attorneyName || 'N/A'}</strong> at <strong>{selectedOffer.buyerAttorneyFirm || selectedOffer.attorneyFirm || 'N/A'}</strong></p>
                     <ul className="space-y-1 pl-6 font-medium text-gray-800">
-                      <li className="flex items-center"><span className="w-4">•</span> <span className="w-20">Phone:</span> <span>{selectedOffer.attorneyPhone || 'N/A'}</span></li>
-                      <li className="flex items-center"><span className="w-4">•</span> <span className="w-20">Email:</span> <span>{selectedOffer.attorneyEmail || 'N/A'}</span></li>
-                      <li className="flex items-center"><span className="w-4">•</span> <span className="w-20">Address:</span> <span>{selectedOffer.attorneyAddress || 'N/A'}</span></li>
+                      <li className="flex items-center"><span className="w-4">•</span> <span className="w-20">Phone:</span> <span>{selectedOffer.buyerAttorneyPhone || selectedOffer.attorneyPhone || 'N/A'}</span></li>
+                      <li className="flex items-center"><span className="w-4">•</span> <span className="w-20">Email:</span> <span>{selectedOffer.buyerAttorneyEmail || selectedOffer.attorneyEmail || 'N/A'}</span></li>
+                      <li className="flex items-center"><span className="w-4">•</span> <span className="w-20">Address:</span> <span>{selectedOffer.buyerAttorneyAddress || selectedOffer.attorneyAddress || 'N/A'}</span></li>
                     </ul>
 
                     <p className="leading-relaxed">Seller's Payment to Buyer Broker (if applicable): {selectedOffer.buyerBrokerCommission || 'Seller to pay Buyer Broker 2% of purchase price, payable to Prime America Real Estate upon closing.'}</p>
@@ -1193,235 +1200,6 @@ export function TransactionOffersTab() {
                 Close
               </button>
             </div>
-          </div>
-        </div>
-      )}
-      {/* DOCUSIGN MODAL */}
-      {showDocuSignModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 overflow-y-auto">
-          <div className="bg-white rounded-3xl w-full max-w-3xl shadow-2xl flex flex-col max-h-[95vh] overflow-hidden" onClick={(e) => e.stopPropagation()}>
-            {/* DocuSign Header */}
-            <div className="bg-[#1e3a8a] text-white px-6 py-4 flex items-center justify-between flex-shrink-0">
-              <div className="flex items-center gap-3">
-                <div className="bg-yellow-500 text-slate-900 rounded p-1.5 font-extrabold text-xs tracking-wider">
-                  DocuSign
-                </div>
-                <div>
-                  <h3 className="font-bold text-sm">Please Review & Sign Document</h3>
-                  <p className="text-[10px] text-blue-200 font-mono">Envelope: docusign_{selectedOffer?.id || 'N/A'}</p>
-                </div>
-              </div>
-              <button
-                onClick={() => setShowDocuSignModal(false)}
-                className="text-white/70 hover:text-white"
-              >
-                ✕
-              </button>
-            </div>
-
-            {/* Steps Container */}
-            {docuSignStep === 'prepare' && (
-              <div className="p-6 space-y-4 overflow-y-auto flex-1">
-                <div className="border-b pb-3">
-                  <h4 className="font-bold text-gray-900 text-sm">Prepare E-Signature Envelope</h4>
-                  <p className="text-xs text-gray-500">Configure signer details to launch the DocuSign execution session.</p>
-                </div>
-                <div className="grid grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-xs font-bold text-gray-700 mb-1">Signer Name</label>
-                    <input
-                      type="text"
-                      value={signerName}
-                      onChange={(e) => setSignerName(e.target.value)}
-                      placeholder="Full Name"
-                      className="w-full rounded-xl border border-gray-300 p-2.5 text-xs focus:border-blue-500 focus:outline-none bg-white"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-bold text-gray-700 mb-1">Signer Email</label>
-                    <input
-                      type="email"
-                      value={signerEmail}
-                      onChange={(e) => setSignerEmail(e.target.value)}
-                      placeholder="Email Address"
-                      className="w-full rounded-xl border border-gray-300 p-2.5 text-xs focus:border-blue-500 focus:outline-none bg-white"
-                    />
-                  </div>
-                </div>
-                <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 text-amber-900 space-y-1 text-xs">
-                  <p className="font-bold">🖋️ Signing Roles</p>
-                  <p className="text-[11px] text-amber-800">
-                    By launching this session, a secure digital signature envelope is initialized. The purchaser ({signerName}) will be prompted to adopt a signature and stamp the contract.
-                  </p>
-                </div>
-                <div className="flex justify-end gap-2 pt-4">
-                  <button
-                    onClick={() => setShowDocuSignModal(false)}
-                    className="border border-gray-300 bg-white hover:bg-gray-50 px-4 py-2 rounded-xl text-xs font-semibold"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    disabled={!signerName.trim() || !signerEmail.trim()}
-                    onClick={() => setDocuSignStep('signing')}
-                    className="bg-blue-600 hover:bg-blue-700 text-white px-5 py-2 rounded-xl font-bold text-xs shadow-sm disabled:opacity-50"
-                  >
-                    Start Signing Session
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {docuSignStep === 'signing' && (
-              <div className="flex flex-col flex-1 overflow-hidden">
-                {/* Yellow Instruction Bar */}
-                <div className="bg-yellow-50 border-b border-yellow-200 px-6 py-2.5 text-xs text-yellow-800 font-semibold flex justify-between items-center flex-shrink-0">
-                  <span>Please review the document below. Click on the yellow "SIGN" tag to apply your digital signature.</span>
-                  {isSigningAdopted && (
-                    <span className="bg-green-100 text-green-800 px-2 py-0.5 rounded-full text-[10px] font-bold">
-                      Signature Placed ✓
-                    </span>
-                  )}
-                </div>
-
-                {/* Main Content Workspace */}
-                <div className="flex-1 flex overflow-hidden">
-                  {/* Left Sidebar */}
-                  <div className="w-48 bg-gray-50 border-r p-4 space-y-4 hidden md:block">
-                    <h5 className="font-bold text-[10px] uppercase text-gray-400">Pages</h5>
-                    <div className="w-32 h-44 bg-white border shadow-sm p-2 flex flex-col justify-between">
-                      <div className="space-y-1.5">
-                        <div className="w-full h-1 bg-gray-200"></div>
-                        <div className="w-3/4 h-1 bg-gray-200"></div>
-                        <div className="w-full h-1 bg-gray-200"></div>
-                      </div>
-                      <div className="border border-dashed border-blue-400 p-1 bg-blue-50/25 text-center">
-                        <span className="text-[8px] font-bold text-blue-600 uppercase">Sign tag</span>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Document Page Canvas */}
-                  <div className="flex-1 bg-gray-100 p-6 overflow-y-auto flex justify-center">
-                    <div className="w-full max-w-2xl bg-white shadow-md border p-8 space-y-6 text-xs relative select-none">
-                      {/* DocuSign Header Flag */}
-                      <div className="border-b-2 border-gray-800 pb-4 text-center">
-                        <h4 className="text-sm font-extrabold uppercase font-serif text-gray-900">LETTER OF INTENT TO PURCHASE REAL PROPERTY</h4>
-                      </div>
-
-                      <p>Date: {selectedOffer?.offerDate}</p>
-                      <p>Property Address: {selectedOffer?.propertyAddress}</p>
-                      <p>Purchaser Name: <strong>{selectedOffer?.purchaserName}</strong></p>
-                      <p>Purchase Price: <strong>${Number(selectedOffer?.purchasePrice || 0).toLocaleString()}</strong></p>
-                      <p>Down Payment: <strong>${Number(selectedOffer?.downPaymentAmount || 0).toLocaleString()} ({selectedOffer?.downPaymentPercent || 50}%)</strong></p>
-
-                      <p className="leading-relaxed">
-                        This document constitutes a Letter of Intent for the purchase of the property listed above. Upon signing, both buyer and seller agree to initiate formal contract negotiations within 10 days.
-                      </p>
-
-                      {/* Signatures Area */}
-                      <div className="pt-10 grid grid-cols-2 gap-8 border-t mt-12 relative">
-                        {/* Interactive Signature Tag */}
-                        <div className="relative">
-                          <p className="text-[10px] text-gray-400 uppercase font-bold">Purchaser Signature</p>
-                          <div className="mt-2 border-b border-gray-400 min-h-[50px] flex items-center relative">
-                            {isSigningAdopted ? (
-                              <div className="font-serif text-lg text-blue-700 italic font-bold">
-                                {signerName}
-                                <span className="absolute -top-3 left-0 text-[8px] text-green-600 font-bold bg-green-50 px-1 py-0.5 border border-green-200 font-sans tracking-wide uppercase">
-                                  DocuSign Verified ✓
-                                </span>
-                              </div>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => setIsSigningAdopted(true)}
-                                className="bg-yellow-400 hover:bg-yellow-500 text-slate-900 px-3 py-2 text-[10px] font-extrabold rounded-lg shadow animate-bounce flex items-center gap-1"
-                              >
-                                🖋️ CLICK TO SIGN
-                              </button>
-                            )}
-                          </div>
-                          <p className="text-[9px] text-gray-500 mt-1">{signerName} ({signerEmail})</p>
-                        </div>
-                        <div>
-                          <p className="text-[10px] text-gray-400 uppercase font-bold">Seller Acknowledgment</p>
-                          <div className="mt-2 border-b border-gray-400 min-h-[50px]"></div>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Footer Controls */}
-                <div className="p-4 bg-gray-50 border-t flex justify-end gap-2 flex-shrink-0">
-                  <button
-                    onClick={() => setDocuSignStep('prepare')}
-                    className="border border-gray-300 bg-white hover:bg-gray-50 px-4 py-2 rounded-xl text-xs font-semibold"
-                  >
-                    Back
-                  </button>
-                  <button
-                    disabled={!isSigningAdopted || isSubmittingSignature}
-                    onClick={async () => {
-                      setIsSubmittingSignature(true)
-                      try {
-                        const updated = {
-                          ...selectedOffer,
-                          isSigned: true,
-                          signedAt: new Date().toISOString(),
-                          signerName,
-                          signerEmail
-                        }
-                        const saved = await handleSaveOffer(updated)
-                        if (saved) {
-                          setDocuSignStep('completed')
-                          fetchOffers()
-                        }
-                      } catch (e) {
-                        alert('Failed to save signature details')
-                      } finally {
-                        setIsSubmittingSignature(false)
-                      }
-                    }}
-                    className="bg-blue-600 hover:bg-blue-700 text-white px-6 py-2.5 rounded-xl font-bold text-xs shadow-sm disabled:opacity-50"
-                  >
-                    {isSubmittingSignature ? 'Finalizing...' : 'Finish & Execute'}
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {docuSignStep === 'completed' && (
-              <div className="p-8 text-center space-y-4 overflow-y-auto flex-1">
-                <div className="mx-auto w-12 h-12 bg-green-50 border border-green-200 rounded-full flex items-center justify-center text-green-600 font-extrabold text-lg">
-                  ✓
-                </div>
-                <div className="space-y-1">
-                  <h4 className="font-bold text-gray-900 text-base">E-Signature Completed successfully!</h4>
-                  <p className="text-xs text-gray-500">
-                    The document has been securely signed and stamped with verified digital signatures.
-                  </p>
-                </div>
-                <div className="bg-gray-50 p-4 rounded-2xl max-w-md mx-auto text-left font-mono text-[10px] text-gray-600 space-y-1">
-                  <p><strong>Envelope ID:</strong> docusign_env_{selectedOffer?.id || 'N/A'}</p>
-                  <p><strong>Signer:</strong> {signerName} ({signerEmail})</p>
-                  <p><strong>Status:</strong> COMPLETED & ARCHIVED</p>
-                  <p><strong>Timestamp:</strong> {new Date().toLocaleString()}</p>
-                </div>
-                <div className="pt-4">
-                  <button
-                    onClick={() => {
-                      setShowDocuSignModal(false)
-                      setDocuSignStep('prepare')
-                    }}
-                    className="bg-slate-900 hover:bg-slate-800 text-white px-6 py-2 rounded-xl font-bold text-xs"
-                  >
-                    Return to Offers List
-                  </button>
-                </div>
-              </div>
-            )}
           </div>
         </div>
       )}

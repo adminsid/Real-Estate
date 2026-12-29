@@ -83,12 +83,18 @@ export async function startOperationsAgreement(
   } catch {
     /* The project retains its canonical listing link when metadata is offline. */
   }
+  // The verifier is the creator. Responsible ownership comes from the linked Deal.
   const owner = await env.DB.prepare(
-    'SELECT name FROM users WHERE id=? AND tenant_id=? AND is_active=1',
+    `SELECT u.id,u.name FROM transactions t JOIN users u ON u.id=t.assigned_to AND u.tenant_id=t.tenant_id AND u.is_active=1 AND u.role IN ('admin','broker','salesperson') WHERE t.tenant_id=? AND t.inventory_listing_id=? AND t.is_active=1 GROUP BY u.id HAVING (SELECT COUNT(DISTINCT assigned_to) FROM transactions WHERE tenant_id=? AND inventory_listing_id=? AND is_active=1 AND assigned_to IS NOT NULL AND assigned_to!='')=1`,
+  )
+    .bind(actor.tenantId, listingId, actor.tenantId, listingId)
+    .first<{ id: string; name: string }>()
+  const ownerName = owner?.name || 'Ownership review required'
+  const creator = await env.DB.prepare(
+    'SELECT name FROM users WHERE id=? AND tenant_id=?',
   )
     .bind(actor.userId, actor.tenantId)
-    .first<{ name?: string }>()
-  const ownerName = owner?.name || actor.userId
+    .first<{ name: string }>()
   const signedDate = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'America/New_York',
     year: 'numeric',
@@ -110,7 +116,7 @@ export async function startOperationsAgreement(
     workflow,
   ).map((task) => ({
     ...task,
-    ownerId: actor.userId,
+    ownerId: owner?.id || '',
     approverId: task.requiresApproval ? actor.userId : '',
   }))
   const commandId = crypto.randomUUID()
@@ -121,8 +127,8 @@ export async function startOperationsAgreement(
     env.DB.prepare(
       `INSERT OR IGNORE INTO operations_projects
     (id,tenant_id,name,property_address,listing_id,owner,signed_date,current_stage,status,due_date,
-     workflow_json,last_command_id,created_at,updated_at)
-    VALUES(?,?,?,?,?,?,?,'Listing Agreement Signed','Active',?,?,?,?,?)`,
+     workflow_json,last_command_id,created_at,updated_at,owner_user_id,created_by_user_id)
+    VALUES(?,?,?,?,?,?,?,'Listing Agreement Signed','Active',?,?,?,?,?,?,?)`,
     ).bind(
       projectId,
       actor.tenantId,
@@ -136,6 +142,8 @@ export async function startOperationsAgreement(
       commandId,
       now,
       now,
+      owner?.id || null,
+      actor.userId,
     ),
   ]
   for (const task of tasks) {
@@ -170,7 +178,7 @@ export async function startOperationsAgreement(
       crypto.randomUUID(),
       actor.tenantId,
       projectId,
-      ownerName,
+      creator?.name || actor.userId,
       `Project started from verified agreement ${event.id}. Target launch is seven days after signing; confirm it in project settings.`,
       now,
       actor.userId,

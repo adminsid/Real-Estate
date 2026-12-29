@@ -38,3 +38,19 @@ describe('listing presentation profiles', () => {
     expect(result.primaryFacts.map((item) => item.id)).toEqual(['units', 'noi', 'cap-rate'])
   })
 })
+
+describe('Inventory field naming and units',()=>{
+  it.each([
+    ['Residential Condo','condo'],['Residential Co-op','coop'],['Residential Multi 2-4','residential-income'],['Commercial Multi 5+','residential-income'],
+  ])('recognizes the Inventory type %s',(propertyType,id)=>expect(resolveListingPresentationId({propertyType})).toBe(id))
+  it('uses the actual source field names for systems, tax, zoning and community charges',()=>{
+    const result=getListingPresentation({propertyType:'Residential Condo',heatingTypes:'Heat pump',coolingTypes:'Central Air',flooringTypes:'Hardwood',roofType:'Slate',sewerTypes:'Public',waterSourceTypes:'Public',taxesAnnual:12000,commonCharges:600,zoningCode:'R5'})
+    const facts=result.sections.flatMap(section=>section.facts)
+    for(const value of ['Heat pump','Central Air','Hardwood','Slate','Public','$12,000','R5'])expect(facts.some(fact=>fact.value===value)).toBe(true)
+    expect(result.primaryFacts.find(fact=>fact.id==='common')?.value).toBe('$600/mo')
+  })
+  it('preserves acres and annual fee frequency rather than mislabelling them as square feet or monthly',()=>{
+    expect(getListingPresentation({propertyType:'Land',lotSizeArea:2,lotSizeUnits:'Acres'}).primaryFacts.find(fact=>fact.id==='lot-area')?.value).toBe('2 acres')
+    expect(getListingPresentation({propertyType:'Residential Condo',associationFee:1200,associationFeeFrequency:'Annually'}).primaryFacts.find(fact=>fact.id==='common')?.value).toBe('$1,200/yr')
+  })
+})

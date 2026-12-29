@@ -1,4 +1,3 @@
-import { UserAvatar } from '@/components/common/UserAvatar'
 import { ConnectionStatus } from './ConnectionStatus'
 import { Menu, Target } from 'lucide-react'
 import { useAuth } from '@/context/AuthContext'
@@ -8,6 +7,7 @@ import { WorkspaceSearch } from './WorkspaceSearch'
 import { NotificationBell } from './NotificationBell'
 import { AppsMenu } from './AppsMenu'
 import { HeaderStatusWidget } from './HeaderStatusWidget'
+import { AccountMenu } from './AccountMenu'
 
 interface HeaderProps {
   title?: string
@@ -64,15 +64,7 @@ export function Header({ title }: HeaderProps) {
 
       {/* Auth */}
       {user ? (
-        <Link
-          to="/settings"
-          className="flex items-center gap-2 rounded-xl hover:bg-gray-50 transition-colors px-2 py-1.5"
-        >
-          <UserAvatar name={user.name} src={user.avatarUrl} className="h-8 w-8 text-xs" />
-          <span className="hidden xl:block text-sm font-medium text-gray-700 truncate max-w-[120px]">
-            {user.name}
-          </span>
-        </Link>
+        <AccountMenu />
       ) : (
         <Link
           to="/login"

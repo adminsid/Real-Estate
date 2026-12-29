@@ -10,6 +10,7 @@ export default function AppIframeShell() {
   // ── Map appId → target details ─────────────────────────────────────────────
   type AppEntry =
     | { kind: 'embed'; src: string; title: string }
+    | { kind: 'internal'; path: string; title: string }
     | { kind: 'external'; url: string; title: string }
 
   function resolveApp(id: string | undefined): AppEntry {
@@ -36,12 +37,12 @@ export default function AppIframeShell() {
       case 'cabinet':
       case 'company-brain':
       case 'prime-america-kb':
-        return { kind: 'external', url: 'https://prime-america-kb.lama-4db.workers.dev/hub/', title: 'Company Brain KB' }
+        return { kind: 'internal', path: '/resources/kb', title: 'Prime America KB' }
       case 'transactiondesk':
       case 'transaction-desk':
         return { kind: 'external', url: 'https://pr.transactiondesk.com/', title: 'TransactionDesk' }
       case 'academy':
-        return { kind: 'external', url: 'https://primeamerica.theceshop.com/real-estate/', title: 'CE Shop Academy' }
+        return { kind: 'external', url: 'https://nyceacademy.com/', title: 'NYCE Academy' }
       default:
         return { kind: 'external', url: '#', title: 'App Portal' }
     }
@@ -49,8 +50,12 @@ export default function AppIframeShell() {
 
   const app = resolveApp(appId)
 
-  // Open external apps in a new tab and navigate the user back to dashboard
+  // Redirect internal routes or open external apps in a new tab
   useEffect(() => {
+    if (app.kind === 'internal') {
+      navigate(app.path, { replace: true })
+      return
+    }
     if (app.kind === 'external') {
       if (app.url !== '#') {
         window.open(app.url, '_blank', 'noopener,noreferrer')
@@ -60,8 +65,8 @@ export default function AppIframeShell() {
     }
   }, [app, navigate])
 
-  // For external apps the useEffect fires window.open() + navigate(-1); render nothing
-  if (app.kind === 'external') {
+  // For internal redirects and external apps the useEffect handles navigation; render nothing
+  if (app.kind === 'internal' || app.kind === 'external') {
     return null
   }
 

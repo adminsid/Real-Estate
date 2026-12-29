@@ -35,6 +35,8 @@ export interface TenantRow {
   tagline?: string | null
   website_url?: string | null
   dashboard_settings?: string | null
+  date_format?: string | null
+  time_format?: string | null
   company_license_number?: string | null
   company_license_holder_name?: string | null
   company_license_type?: string | null

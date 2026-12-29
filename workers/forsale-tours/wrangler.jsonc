@@ -1,0 +1,50 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "forsale-tours",
+  "main": "src/index.ts",
+  "account_id": "4db3065ea9180585a8de09c7fcff6d83",
+  "compatibility_date": "2026-10-09",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": true,
+  },
+  "routes": [
+    { "pattern": "forsale.tours", "custom_domain": true },
+    { "pattern": "www.forsale.tours", "custom_domain": true },
+    { "pattern": "admin.forsale.tours", "custom_domain": true },
+    { "pattern": "forrent.tours", "custom_domain": true },
+    { "pattern": "www.forrent.tours", "custom_domain": true },
+  ],
+  "vars": { "PRIME_TENANT_ID": "tenant_primeamerica" },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "forsale-tours",
+      "database_id": "f356f8a5-8db4-49e8-bd84-99efa95c0866",
+      "migrations_dir": "migrations",
+    },
+  ],
+  "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "re-workspace-assets" }],
+  "services": [
+    { "binding": "WORKSPACE", "service": "re-workspace" },
+    { "binding": "INVENTORY", "service": "listing-input" },
+  ],
+  "images": { "binding": "IMAGES" },
+  "ratelimits": [
+    {
+      "name": "PUBLIC_LIMIT",
+      "namespace_id": "1007",
+      "simple": { "limit": 10, "period": 60 },
+    },
+    {
+      "name": "LOGIN_LIMIT",
+      "namespace_id": "1008",
+      "simple": { "limit": 10, "period": 60 },
+    },
+  ],
+  "observability": { "enabled": true, "head_sampling_rate": 1 },
+}

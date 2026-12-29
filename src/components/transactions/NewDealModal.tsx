@@ -1,4 +1,6 @@
 import { useState } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { DuplicateRecordNotice, type DuplicateMatch } from '@/components/common/DuplicateRecordNotice'
 import { X, Loader2, DollarSign, CalendarDays } from 'lucide-react'
 import clsx from 'clsx'
 
@@ -8,6 +10,10 @@ interface NewDealModalProps {
 }
 
 export function NewDealModal({ onClose, onSuccess }: NewDealModalProps) {
+  const navigate = useNavigate()
+  const [creationRequestId] = useState(() => crypto.randomUUID())
+  const [duplicateResult, setDuplicateResult] = useState<{ key: string; matches: DuplicateMatch[] } | null>(null)
+  const [error, setError] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
 
   const [formData, setFormData] = useState({
@@ -19,9 +25,11 @@ export function NewDealModal({ onClose, onSuccess }: NewDealModalProps) {
     target_close_date: '',
   })
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault()
+  const duplicates = duplicateResult?.key === JSON.stringify(formData) ? duplicateResult.matches : []
+  const createDeal = async (allowDuplicate = false) => {
+    if (isSubmitting) return
     setIsSubmitting(true)
+    setError('')
 
     try {
       const payload = {
@@ -31,7 +39,7 @@ export function NewDealModal({ onClose, onSuccess }: NewDealModalProps) {
         commission_amount: formData.commission_amount ? parseFloat(formData.commission_amount) : null,
         commission_rate: formData.commission_rate ? parseFloat(formData.commission_rate) : null,
         target_close_date: formData.target_close_date || null,
-        parties: []
+        parties: [], creation_request_id: creationRequestId, allow_duplicate: allowDuplicate
       }
 
       const res = await fetch('/api/transactions', {
@@ -44,11 +52,12 @@ export function NewDealModal({ onClose, onSuccess }: NewDealModalProps) {
         onSuccess()
       } else {
         const err = await res.json()
-        alert(err.error || 'Failed to create transaction')
+        if (res.status === 409 && err.code === 'POSSIBLE_DUPLICATE') setDuplicateResult({key:JSON.stringify(formData),matches:err.duplicates})
+        else setError(err.error || 'Failed to create transaction')
       }
     } catch (e) {
       console.error(e)
-      alert('An error occurred while creating the deal')
+      setError('Unable to create the deal. Please try again.')
     } finally {
       setIsSubmitting(false)
     }
@@ -70,8 +79,11 @@ export function NewDealModal({ onClose, onSuccess }: NewDealModalProps) {
         </div>
 
         {/* Body */}
-        <form id="new-deal-form" onSubmit={handleSubmit} className="flex-1 overflow-y-auto px-6 py-6">
+        <form id="new-deal-form" onSubmit={e => { e.preventDefault(); void createDeal() }} className="flex-1 overflow-y-auto px-6 py-6">
           <div className="space-y-5">
+            {error ? <p role="alert" className="text-sm text-red-700">{error}</p> : null}
+            <DuplicateRecordNotice matches={duplicates} kind="deal" busy={isSubmitting}
+              onSeparate={() => void createDeal(true)} onUse={match => { onClose(); navigate(`/transactions/${match.id}`) }} />
 
             {/* Deal Name */}
             <div>

@@ -79,6 +79,7 @@ export interface AuthSession {
   userId: string
   tenantId: string
   role: string
+  expiresAt?: number
   impersonatedBy?: string
   impersonationLogId?: string
 }
@@ -105,6 +106,7 @@ export async function getSession(request: Request, jwtSecret: string, db?: D1Dat
         userId: payload.userId,
         tenantId: payload.tenantId,
         role,
+        expiresAt: payload.exp,
         impersonatedBy: payload.impersonatedBy,
         impersonationLogId: payload.impersonationLogId,
       }

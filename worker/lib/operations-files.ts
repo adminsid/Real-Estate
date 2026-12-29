@@ -1,3 +1,5 @@
+import { projectAccess } from './operations-access'
+import type { AuthSession } from './auth'
 import type { Env } from '../index'
 const err = (error: string, status = 400) =>
   Response.json({ success: false, error }, { status })
@@ -5,7 +7,7 @@ const ok = (data: unknown) => Response.json({ success: true, data })
 export async function handleOperationsFiles(
   request: Request,
   env: Env,
-  session: { tenantId: string },
+  session: AuthSession,
 ) {
   const path = new URL(request.url).pathname
   const method = request.method
@@ -13,11 +15,7 @@ export async function handleOperationsFiles(
     /^\/api\/operations\/projects\/([A-Za-z0-9_-]+)\/files(?:\/([A-Za-z0-9_.-]+))?$/,
   )
   if (fileMatch) {
-    const project = await env.DB.prepare(
-      'SELECT id FROM operations_projects WHERE id=? AND tenant_id=?',
-    )
-      .bind(fileMatch[1], session.tenantId)
-      .first<{ id: string }>()
+    const project = await projectAccess(env, session, fileMatch[1])
     if (!project) return err('Project not found', 404)
     const prefix = `operations/${session.tenantId}/${project.id}/`
     if (method === 'GET' && fileMatch[2]) {
@@ -26,7 +24,7 @@ export async function handleOperationsFiles(
       const headers = new Headers({
         'Content-Type':
           object.httpMetadata?.contentType || 'application/octet-stream',
-        'Cache-Control': 'private, max-age=300',
+        'Cache-Control': 'private, no-store',
         'X-Content-Type-Options': 'nosniff',
       })
       return new Response(object.body, { headers })
@@ -63,6 +61,8 @@ export async function handleOperationsFiles(
         offset += chunk.length
       }
       const id = crypto.randomUUID()
+      if (!(await projectAccess(env, session, project.id)))
+        return err('Project not found', 404)
       await env.ASSETS_BUCKET.put(prefix + id, bytes, {
         httpMetadata: { contentType: mime },
       })

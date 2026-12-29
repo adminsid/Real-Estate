@@ -1,5 +1,11 @@
+import {dealAccess,dealRouteId,dealTeamRoutes} from './deal-team'
+import {printableOutline} from '../../src/domain/outline-print'
+import {agentListingIds as accessibleListingIds} from './record-access'
+import { dealContactRoutes } from './deal-contacts'
+import { agentSuggestions } from './agent-suggestions'
 import { financialRoutes, reopenFinancials } from './financials'
 import { outlinePosting } from './outline-posting'
+import { creationId, dealDuplicateFilter, dealDuplicates, duplicateResponse, validCreationRequestId } from '../../worker/lib/duplicate-records'
 import { workflowPhases } from '../../src/domain/workflow-template'
 import { transactionResults, resultsCsv } from './results'
 import { isDateOnly } from '../../src/domain/reporting-period'
@@ -53,10 +59,6 @@ function inventoryRequestHeaders(
     'X-Tenant-Id': context.tenantId,
     'X-User-Role': context.role,
   }
-}
-
-function inventoryListingData(listing: any): Record<string, any> {
-  return listing?.data && typeof listing.data === 'object' ? listing.data : {}
 }
 
 
@@ -136,6 +138,16 @@ export default {
       // For assistant, use principalId for data ownership; for others, use userId
       const effectiveUserId = isAssistant ? principalId : userId
 
+      if (path === '/api/transactions/agent-suggestions' && method === 'GET') {
+        return new Response(JSON.stringify({success:true,data:await agentSuggestions(env.DB, {tenantId,userId,effectiveUserId:effectiveUserId || '',role,isAssistant,canAccessContacts:canAccessContacts && request.headers.get('X-Internal-Can-Network') === '1'}, url.searchParams.get('q') || '')}), {headers:{...CORS_HEADERS,'Content-Type':'application/json','Cache-Control':'no-store'}})
+      }
+
+      const actor={tenantId,userId,effectiveUserId,role,isAssistant}
+      const dealId=dealRouteId(path)
+      const access=dealId?await dealAccess(env.DB,actor,dealId,async listingId=>{try{return (await accessibleListingIds(env,{userId,tenantId,role},effectiveUserId||userId)).has(listingId)}catch{throw new Error('Inventory ownership unavailable')}}):null
+      if(dealId&&!access)return err('Transaction not found',404)
+      if(access){const teamResponse=await dealTeamRoutes(request,env.DB,actor,access);if(teamResponse)return teamResponse}
+
       const financialResponse = await financialRoutes(request, env.DB, { tenantId, userId, role, effectiveUserId, isAssistant })
       if (financialResponse) return financialResponse
 
@@ -148,92 +160,6 @@ export default {
       })
         const data = await res.json()
         return ok(data)
-      }
-
-      // Explicit Inventory -> Transactions import. This is intentionally a
-      // command endpoint so refreshing a transactions dashboard never writes.
-      if (path === '/api/transactions/sync-listings' && method === 'POST') {
-        const ownerId = effectiveUserId
-        const fetchUrl = new URL(`${env.INVENTORY_WORKER_URL}/api/projects`)
-        const res = await fetch(fetchUrl.toString(), {
-          headers: inventoryRequestHeaders(env, { userId, tenantId, role }),
-        })
-        if (!res.ok) return err(`Inventory sync failed with status ${res.status}`, 502)
-
-        const eventsResponse = await fetch(`${env.INVENTORY_WORKER_URL}/api/business-events`, {
-          headers: inventoryRequestHeaders(env, { userId, tenantId, role }), signal: AbortSignal.timeout(10000),
-        })
-        if (!eventsResponse.ok) return err('Inventory business-event evidence unavailable', 502)
-        const eventBody: any = await eventsResponse.json()
-        const events: any[] = Array.isArray(eventBody.events) ? eventBody.events : []
-        const eligibleEvents = new Map(events.filter(event => event.tenant_id === tenantId
-          && ['agreement_executed', 'offer_accepted'].includes(event.event_type)
-          && event.id && event.evidence_document_id && event.source_version && event.occurred_at)
-          .map(event => [event.listing_id, event]))
-        const data: any = await res.json()
-        const listings = data.listings || data.projects || data.entries || []
-        const eligibleListings = Array.isArray(listings)
-          ? listings.filter((listing: any) => {
-              const listingData = inventoryListingData(listing)
-              return listing?.id && eligibleEvents.get(listing.id)?.source_version === listing.updatedAt && (listing.createdBy === ownerId || listingData.listAgentUserId === ownerId)
-            })
-          : []
-
-        const existingListings = await env.DB
-          .prepare('SELECT inventory_listing_id FROM transactions WHERE tenant_id = ? AND inventory_listing_id IS NOT NULL')
-          .bind(tenantId)
-          .all()
-        const existingIds = new Set(existingListings.results.map((row: any) => row.inventory_listing_id))
-        const newListings = eligibleListings.filter((listing: any) => !existingIds.has(listing.id))
-
-        const stmt = env.DB.prepare(`
-          INSERT INTO transactions (
-            id, tenant_id, assigned_to, inventory_listing_id, name, type, status, price,
-            commission_amount, target_close_date, inventory_source, inventory_source_version,
-            inventory_snapshot_synced_at, inventory_snapshot_json, source_event_id
-          )
-          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-          WHERE NOT EXISTS (
-            SELECT 1 FROM transactions
-            WHERE tenant_id = ? AND inventory_listing_id = ?
-          )
-        `)
-
-        let imported = 0
-        for (let index = 0; index < newListings.length; index += 50) {
-          const batch = newListings.slice(index, index + 50).map((listing: any) => {
-            const listingData = inventoryListingData(listing)
-            const propertyType = String(listingData.propertyType ?? listing.propertyType ?? '').toLowerCase()
-            const price = listingData.listPrice ?? listing.price ?? null
-            const snapshot = {
-              listingId: listing.id,
-              propertyId: listing.propertyId ?? null,
-              name: listing.name || 'Untitled Listing',
-              propertyType: listingData.propertyType ?? listing.propertyType ?? null,
-              listingStatus: listing.listingStatus ?? listing.status ?? null,
-              price,
-            }
-            return stmt.bind(
-              newId(), tenantId, ownerId, listing.id,
-              listing.name || 'Untitled Listing',
-              propertyType.includes('lease') ? 'lease' : 'sale',
-              'lead',
-              price, null, null,
-              'listing-input', listing.updatedAt ?? null, new Date().toISOString(), JSON.stringify(snapshot), eligibleEvents.get(listing.id).id,
-              tenantId, listing.id,
-            )
-          })
-          if (batch.length > 0) {
-            const results = await env.DB.batch(batch)
-            imported += results.reduce((sum, result) => sum + (result.meta.changes || 0), 0)
-          }
-        }
-
-        return ok({
-          imported,
-          eligible: eligibleListings.length,
-          skippedExisting: eligibleListings.length - newListings.length,
-        })
       }
 
       // Journey templates CRUD
@@ -296,24 +222,7 @@ export default {
 
         // Read Inventory ownership only for result visibility; never mutate on GET.
         try {
-          const fetchUrl = new URL(`${env.INVENTORY_WORKER_URL}/api/projects`)
-        const res = await fetch(fetchUrl.toString(), {
-          headers: inventoryRequestHeaders(env, { userId, tenantId, role }), signal: AbortSignal.timeout(10000),
-        })
-          if (!res.ok) throw new Error('Inventory ownership unavailable')
-          if (res.ok) {
-            const data: any = await res.json()
-            const listings = data.listings || data.projects || data.entries || []
-
-            // Build the set of listings where current user is listing or co-listing agent
-            listings.forEach((l: any) => {
-              const listingData = inventoryListingData(l)
-              if (l.createdBy === effectiveUserId || listingData.listAgentUserId === effectiveUserId) {
-                if (l.id) agentListingIds.add(l.id)
-              }
-            })
-
-          }
+          for(const id of await accessibleListingIds(env,{userId,tenantId,role},effectiveUserId))agentListingIds.add(id)
         } catch (e) {
           console.error('Inventory ownership lookup failed', e)
           if (!['admin','broker'].includes(role)) return err('Inventory ownership is unavailable; results cannot be completed. Retry when the source recovers.',503)
@@ -388,55 +297,56 @@ export default {
         return ok(filteredResults)
       }
 
-      // Bulk import transactions
+      // Import guards run inside the batch, including repeated rows in the same file.
       if (path === '/api/transactions/import' && method === 'POST') {
-        const { transactions } = await request.json<{ transactions: any[] }>()
-        if (!transactions || !Array.isArray(transactions)) {
-          return err('Missing or invalid transactions array', 400)
+        const { transactions, allow_duplicate } = await request.json<{ transactions: any[]; allow_duplicate?: boolean }>()
+        if (!Array.isArray(transactions)) return err('Missing or invalid transactions array',400)
+        if (transactions.length > 500) return err('Import at most 500 deals at a time',400)
+        const statements: D1PreparedStatement[] = []
+        for (const t of transactions) {
+          if (!t || typeof t !== 'object' || (typeof t.name !== 'string' && !t.inventory_listing_id)) return err('Each deal needs a name or listing reference',400)
+          const input = {...t,name:t.name || 'Imported Deal'}
+          const filter = dealDuplicateFilter(tenantId,effectiveUserId || userId,role,input)
+          statements.push(env.DB.prepare(`INSERT INTO transactions(id,tenant_id,assigned_to,inventory_listing_id,name,type,status,price,commission_amount,target_close_date)
+            SELECT ?,?,?,?,?,?,?,?,?,? WHERE ?=1 OR NOT EXISTS(SELECT 1 FROM transactions t WHERE ${filter.sql})`)
+            .bind(newId(),tenantId,effectiveUserId || userId,t.inventory_listing_id || null,input.name,t.type || 'sale',
+              normalizeTransactionStatus(t.status || 'lead') || 'lead',t.price ? parseFloat(t.price) : null,
+              t.commission_amount ? parseFloat(t.commission_amount) : null,t.target_close_date || null,
+              allow_duplicate === true ? 1 : 0,...filter.params))
         }
-
-        const stmt = env.DB.prepare(`
-          INSERT INTO transactions (id, tenant_id, assigned_to, inventory_listing_id, name, type, status, price, commission_amount, target_close_date)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `)
-
-        const batch = transactions.map((t: any) => {
-          return stmt.bind(
-            newId(),
-            tenantId,
-            userId,
-            t.inventory_listing_id || null,
-            t.name || 'Imported Deal',
-            t.type || 'sale',
-            normalizeTransactionStatus(t.status || 'lead') || 'lead',
-            t.price ? parseFloat(t.price) : null,
-            t.commission_amount ? parseFloat(t.commission_amount) : null,
-            t.target_close_date || null
-          )
-        })
-
-        if (batch.length > 0) {
-          await env.DB.batch(batch)
-        }
-
-        await createNotification(
-          env.DB,
-          tenantId,
-          `Successfully imported ${batch.length} deals into the workspace`
-        )
-
-        return ok({ success: true, count: batch.length })
+        const results = statements.length ? await env.DB.batch(statements) : []
+        const count = results.reduce((sum,result)=>sum + Number(result.meta.changes || 0),0)
+        if (count) await createNotification(env.DB,tenantId,`Successfully imported ${count} deals into the workspace`)
+        return ok({success:true,count,skipped:transactions.length-count})
       }
 
       // Create transaction
       if (path === '/api/transactions' && method === 'POST') {
         const body: any = await request.json()
+        for(const key of ['price','commission_amount','commission_rate']){
+          const value=body[key]
+          if(value===undefined||value===null||value==='')continue
+          if(!['number','string'].includes(typeof value)||!Number.isFinite(Number(value))||Number(value)<0||(key==='commission_rate'&&Number(value)>100))return err('Enter a valid '+key.replace(/_/g,' '),400)
+          body[key]=Number(value)
+        }
         const initialStatus = normalizeTransactionStatus(body.status || 'lead')
         if (!initialStatus) return err('Unknown transaction status.', 400)
-        const id = newId()
+        if (!validCreationRequestId(body.creation_request_id)) return err('Invalid creation request ID',400)
+        const ownerId = isAssistant ? effectiveUserId : (body.assignedTo || effectiveUserId || userId)
+        if(ownerId!==effectiveUserId){
+          if(!['admin','broker'].includes(role))return err('Only management can create a Deal on behalf of another agent',403)
+          if(typeof ownerId!=='string' || !await env.DB.prepare("SELECT id FROM users WHERE id=? AND tenant_id=? AND is_active=1 AND role IN ('admin','broker','salesperson')").bind(ownerId,tenantId).first())return err('Choose an active responsible agent',400)
+        }
+        const id = await creationId('deal',tenantId,ownerId,body.creation_request_id)
+        const replay = await env.DB.prepare('SELECT id FROM transactions WHERE id=? AND tenant_id=? AND assigned_to=?').bind(id,tenantId,ownerId).first()
+        if (replay) return ok({ id, reused: true })
+        const filter = dealDuplicateFilter(tenantId,ownerId,role,{...body,name:body.name || 'Untitled Deal'})
+        if (body.allow_duplicate !== true) {
+          const matches = await dealDuplicates(env.DB,filter)
+          if (matches.length) return duplicateResponse(matches,'deal')
+        }
         const createdByAssistant = isAssistant ? 1 : 0
-        await env.DB
-          .prepare(`
+        const creationStatement = env.DB.prepare(`
             INSERT INTO transactions (
               id, tenant_id, assigned_to, inventory_listing_id, name, type, status,
               price, commission_amount, commission_rate, target_close_date,
@@ -445,46 +355,51 @@ export default {
               home_inspection_date, possession_date, escrow_date, inspection_deadline, appraisal_date, closing_date,
               created_by_assistant, assistant_assignment_id
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+            WHERE ?=1 OR NOT EXISTS(SELECT 1 FROM transactions t WHERE ${filter.sql})
+            ON CONFLICT(id) DO NOTHING
           `)
           .bind(
-            id, tenantId, effectiveUserId || userId, body.inventory_listing_id || null,
+            id, tenantId, ownerId, body.inventory_listing_id || null,
             body.name || 'Untitled Deal', body.type || 'sale', initialStatus,
             body.price || null, body.commission_amount || null, body.commission_rate || null, body.target_close_date || null,
             body.commission_split_buyer_percent || null, body.commission_split_co_broker_percent || null, body.commission_split_referral_percent || null,
             body.listed_date || null, body.expire_date || null, body.offer_date || null, body.offer_accepted_date || null, body.pending_date || null,
             body.home_inspection_date || null, body.possession_date || null, body.escrow_date || null, body.inspection_deadline || null, body.appraisal_date || null, body.closing_date || null,
-            createdByAssistant, isAssistant ? (assignmentId || null) : null
+            createdByAssistant, isAssistant ? (assignmentId || null) : null,
+            body.allow_duplicate === true ? 1 : 0, ...filter.params
           )
-          .run()
+        const writes: D1PreparedStatement[] = [creationStatement]
 
         // If parties are provided
         if (body.parties && Array.isArray(body.parties) && body.parties.length > 0) {
           const stmt = env.DB.prepare(`
-            INSERT INTO transaction_parties (id, transaction_id, tenant_id, contact_id, role, is_primary)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT OR IGNORE INTO transaction_parties (id, transaction_id, tenant_id, contact_id, role, is_primary)
+            SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS(SELECT 1 FROM transactions WHERE id=? AND tenant_id=?)
           `)
-          const batch = body.parties.map((p: any) =>
-            stmt.bind(newId(), id, tenantId, p.contact_id || p.contactId || null, p.role || 'other', p.is_primary ? 1 : 0)
-          )
-          await env.DB.batch(batch)
+          writes.push(...body.parties.map((p: any, index: number) =>
+            stmt.bind(`${id}:party:${index}`, id, tenantId, p.contact_id || p.contactId || null, p.role || 'other', p.is_primary ? 1 : 0,id,tenantId)
+          ))
         }
 
         // Audit log for delegated creation
         if (isAssistant) {
-          const outcomeId = newId()
-          await env.DB.prepare(`
-            INSERT INTO transaction_outcomes (id, transaction_id, tenant_id, user_id, message, is_broker_advice, acted_as_assistant_for, assistant_assignment_id, created_at)
-            VALUES (?, ?, ?, ?, ?, 0, ?, ?, datetime('now'))
-          `).bind(outcomeId, id, tenantId, userId, `[Delegated Create] Deal created by assistant`, effectiveUserId, assignmentId).run()
+          const outcomeId = `${id}:created-audit`
+          writes.push(env.DB.prepare(`
+            INSERT OR IGNORE INTO transaction_outcomes (id, transaction_id, tenant_id, user_id, message, is_broker_advice, acted_as_assistant_for, assistant_assignment_id, created_at)
+            SELECT ?, ?, ?, ?, ?, 0, ?, ?, datetime('now') WHERE EXISTS(SELECT 1 FROM transactions WHERE id=? AND tenant_id=?)
+          `).bind(outcomeId, id, tenantId, userId, `[Delegated Create] Deal created by assistant`, effectiveUserId, assignmentId,id,tenantId))
         }
 
-        // Trigger notification
-        await createNotification(
-          env.DB,
-          tenantId,
-          `New deal "${body.name}" (${body.status || 'lead'}) has been created`
-        )
+        writes.push(env.DB.prepare(`INSERT OR IGNORE INTO notifications(id,tenant_id,message)
+          SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM transactions WHERE id=? AND tenant_id=?)`)
+          .bind(`${id}:created-notification`,tenantId,`New deal "${body.name}" (${initialStatus}) has been created`,id,tenantId))
+        const result = await env.DB.batch(writes)
+        if (result[0].meta.changes === 0) {
+          const replay = await env.DB.prepare('SELECT id FROM transactions WHERE id=? AND tenant_id=? AND assigned_to=?').bind(id,tenantId,ownerId).first()
+          if (replay) return ok({ id, reused: true })
+          return duplicateResponse(await dealDuplicates(env.DB,filter),'deal')
+        }
 
         return ok({ id })
       }
@@ -505,20 +420,16 @@ export default {
           `
         const statsParams: Array<string> = [tenantId]
 
-        if (assignedToFilter) {
-          if (!['admin', 'broker'].includes(role) && assignedToFilter !== effectiveUserId) {
-            return err('Forbidden assigned_to filter', 403)
-          }
-          statsQuery += ' AND (assigned_to = ? OR id IN (SELECT transaction_id FROM transaction_team WHERE user_id = ?))'
-          statsParams.push(assignedToFilter, assignedToFilter)
-        } else if (!['admin', 'broker'].includes(role)) {
-          statsQuery += ' AND (assigned_to = ? OR id IN (SELECT transaction_id FROM transaction_team WHERE user_id = ?))'
-          statsParams.push(effectiveUserId, effectiveUserId)
-        }
-        // Assistant: always filter to principal's transactions
-        if (isAssistant) {
-          statsQuery += ' AND assigned_to = ?'
-          statsParams.push(effectiveUserId)
+        if(assignedToFilter){
+          if(!['admin','broker'].includes(role)&&assignedToFilter!==effectiveUserId)return err('Forbidden assigned_to filter',403)
+          statsQuery+=' AND assigned_to=?';statsParams.push(assignedToFilter)
+        }else if(isAssistant){
+          statsQuery+=' AND assigned_to=?';statsParams.push(effectiveUserId)
+        }else if(!['admin','broker'].includes(role)){
+          let listingIds:Set<string>
+          try{listingIds=await accessibleListingIds(env,{userId,tenantId,role},effectiveUserId||userId)}catch{return err('Inventory ownership is unavailable; stats cannot be completed. Retry when the source recovers.',503)}
+          statsQuery+=' AND (assigned_to=? OR id IN (SELECT transaction_id FROM transaction_team WHERE tenant_id=? AND user_id=?) OR inventory_listing_id IN (SELECT value FROM json_each(?)))'
+          statsParams.push(effectiveUserId,tenantId,effectiveUserId,JSON.stringify([...listingIds]))
         }
 
         const stats = await env.DB
@@ -528,76 +439,10 @@ export default {
         return ok(stats || { total: 0, lead: 0, under_contract: 0, closed: 0, active: 0 })
       }
 
-      // ── Party Attachment: POST /api/transactions/:id/parties ─────────────────
-      const txPartiesMatch = path.match(/^\/api\/transactions\/([^/]+)\/parties$/)
-      if (txPartiesMatch && method === 'POST') {
-        const txId = txPartiesMatch[1]
-        const body: any = await request.json()
-        const { contact_id, role, is_primary } = body
-
-        if (!contact_id || !role) return err('contact_id and role are required', 400)
-
-        const validRoles = ['buyer', 'seller', 'tenant', 'landlord', 'co_buyer', 'co_seller', 'attorney', 'other']
-        if (!validRoles.includes(role)) return err(`Invalid role. Must be one of: ${validRoles.join(', ')}`, 400)
-
-        // Check the transaction exists and belongs to this tenant
-        const tx = await env.DB
-          .prepare('SELECT id, assigned_to FROM transactions WHERE id = ? AND tenant_id = ? AND is_active = 1')
-          .bind(txId, tenantId)
-          .first<any>()
-        if (!tx) return err('Transaction not found', 404)
-
-        // Permission: admin/broker/deal owner or team member may add parties
-        if (!['admin', 'broker'].includes(role) && tx.assigned_to !== userId) {
-          const isTeamMember = await env.DB
-            .prepare('SELECT 1 FROM transaction_team WHERE transaction_id = ? AND user_id = ?')
-            .bind(txId, userId)
-            .first()
-          if (!isTeamMember) return err('Forbidden', 403)
-        }
-
-        // Remove existing party for this contact+transaction if they are already linked (idempotent)
-        await env.DB
-          .prepare('DELETE FROM transaction_parties WHERE transaction_id = ? AND contact_id = ? AND tenant_id = ?')
-          .bind(txId, contact_id, tenantId)
-          .run()
-
-        const partyId = newId()
-        await env.DB
-          .prepare('INSERT INTO transaction_parties (id, transaction_id, tenant_id, contact_id, role, is_primary) VALUES (?, ?, ?, ?, ?, ?)')
-          .bind(partyId, txId, tenantId, contact_id, role, is_primary ? 1 : 0)
-          .run()
-
-        // Update contact lifecycle stage to active_client + mark as represented
-        await env.DB
-          .prepare(`UPDATE contacts SET lifecycle_stage = 'active_client', status = 'active', representation_status = 'represented_by_us', updated_at = datetime('now') WHERE id = ? AND tenant_id = ?`)
-          .bind(contact_id, tenantId)
-          .run()
-
-        return ok({ success: true, id: partyId, message: 'Contact linked to deal successfully' })
-      }
-
-      // ── Party Unlink: DELETE /api/transactions/:id/parties/:partyId ──────────
-      const txPartyDeleteMatch = path.match(/^\/api\/transactions\/([^/]+)\/parties\/([^/]+)$/)
-      if (txPartyDeleteMatch && method === 'DELETE') {
-        const txId = txPartyDeleteMatch[1]
-        const partyId = txPartyDeleteMatch[2]
-
-        // Check the transaction exists
-        const tx = await env.DB
-          .prepare('SELECT id, assigned_to FROM transactions WHERE id = ? AND tenant_id = ? AND is_active = 1')
-          .bind(txId, tenantId)
-          .first<any>()
-        if (!tx) return err('Transaction not found', 404)
-
-        const result = await env.DB
-          .prepare('DELETE FROM transaction_parties WHERE id = ? AND transaction_id = ? AND tenant_id = ?')
-          .bind(partyId, txId, tenantId)
-          .run()
-
-        if ((result as any).changes === 0) return err('Party not found', 404)
-        return ok({ success: true, message: 'Contact unlinked from deal' })
-      }
+      const contactResponse = await dealContactRoutes(request,env.DB,{tenantId,userId,effectiveUserId:effectiveUserId || userId,role,isAssistant,
+        canReadContacts:canAccessContacts && request.headers.get('X-Internal-CRM-Read')==='1',
+        canWriteContacts:canAccessContacts && request.headers.get('X-Internal-CRM-Write')==='1'})
+      if(contactResponse)return contactResponse
 
       // Get transaction details (with parties, tasks, and external listing info)
       const txMatch = path.match(/^\/api\/transactions\/([^/]+)$/)
@@ -607,15 +452,10 @@ export default {
         const tx = await env.DB.prepare('SELECT * FROM transactions WHERE id = ? AND tenant_id = ? AND is_active = 1').bind(txId, tenantId).first()
         if (!tx) return err('Not found', 404)
 
-        // Assistant ownership check
-        if (isAssistant && tx.assigned_to !== effectiveUserId) {
-          return err('Not found', 404)
-        }
-
         const parties = await env.DB.prepare(`
-          SELECT tp.*, c.first_name, c.last_name, c.email, c.phone
+          SELECT tp.*, c.first_name, c.last_name, c.legal_name, c.email, c.phone, c.address, c.assigned_to AS contact_owner
           FROM transaction_parties tp
-          JOIN contacts c ON c.id = tp.contact_id
+          JOIN contacts c ON c.id = tp.contact_id AND c.tenant_id = tp.tenant_id
           WHERE tp.transaction_id = ?
         `).bind(txId).all()
 
@@ -625,8 +465,8 @@ export default {
           SELECT tt.*, u.name, u.email, u.license_number
           FROM transaction_team tt
           JOIN users u ON u.id = tt.user_id
-          WHERE tt.transaction_id = ?
-        `).bind(txId).all()
+          WHERE tt.transaction_id = ? AND tt.tenant_id=? AND u.tenant_id=tt.tenant_id
+        `).bind(txId,tenantId).all()
 
         const mappedTeam = (team.results || []).map((t: any) => {
           const parts = (t.name || '').trim().split(/\s+/)
@@ -673,7 +513,15 @@ export default {
 
         return ok({
           transaction: tx,
-          parties: parties.results,
+          team_permissions:{manage:access?.canManageTeam===true && (!tx.is_locked||['admin','broker'].includes(role))},
+          contact_permissions: {manage:request.headers.get('X-Internal-CRM-Read')==='1' && canAccessContacts &&
+            (!tx.is_locked || ['admin','broker'].includes(role)) &&
+            (['admin','broker'].includes(role) || tx.assigned_to===effectiveUserId || (!isAssistant && team.results.some((member:any)=>member.user_id===userId)))},
+          parties: parties.results.map(({ legal_name, ...party }: any) => {
+            const can_view_crm = request.headers.get('X-Internal-CRM-Read') === '1' && canAccessContacts &&
+              (['admin', 'broker'].includes(role) || party.contact_owner === effectiveUserId)
+            return { ...party, can_view_crm, ...(can_view_crm ? { legal_name } : {}) }
+          }),
           tasks: tasks.results,
           team: mappedTeam,
           listing,
@@ -694,7 +542,9 @@ export default {
           try { outline = JSON.parse(tx.parties_involved) } catch { outline = {} }
         }
 
-        const fmt = (val: any) => (val !== undefined && val !== null && String(val).trim() !== '' ? String(val) : '—')
+        outline=printableOutline(outline,{buyer:url.searchParams.get('include_buyer_contacts')==='1',seller:url.searchParams.get('include_seller_contacts')==='1'})
+        const escapeHTML=(value:string)=>value.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!))
+        const fmt = (val: any) => (val !== undefined && val !== null && String(val).trim() !== '' ? escapeHTML(String(val)) : '—')
         const fmtPrice = (val: any) => {
           const n = Number(val)
           return !isNaN(n) && n > 0 ? `$${n.toLocaleString()}` : '—'
@@ -704,7 +554,7 @@ export default {
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <title>Deal Outline - ${tx.name || 'Summary'}</title>
+  <title>Deal Outline - ${fmt(tx.name || 'Summary')}</title>
   <style>
     body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #1e293b; background: #fff; margin: 0; padding: 24px; font-size: 12px; line-height: 1.4; }
     .header { border-bottom: 2px solid #0f172a; padding-bottom: 12px; margin-bottom: 20px; display: flex; justify-content: space-between; align-items: flex-end; }
@@ -729,8 +579,8 @@ export default {
       <p class="subtitle">Prime America Real Estate Workspace • Prepared on ${new Date().toLocaleDateString()}</p>
     </div>
     <div style="text-align: right;">
-      <span class="badge">${tx.status || 'Active'}</span>
-      <span class="badge" style="background:#e0f2fe; color:#0369a1; margin-left:4px;">${tx.type || 'Sale'}</span>
+      <span class="badge">${fmt(tx.status || 'Active')}</span>
+      <span class="badge" style="background:#e0f2fe; color:#0369a1; margin-left:4px;">${fmt(tx.type || 'Sale')}</span>
     </div>
   </div>
 
@@ -738,8 +588,8 @@ export default {
     <div class="card-title">Property & Transaction Overview</div>
     <div class="grid-3">
       <div class="field"><div class="label">Property Name / Address</div><div class="value">${fmt(tx.name)}</div></div>
-      <div class="field"><div class="label">${tx.financial_price_label || "Target"} Price</div><div class="value">${fmtPrice(tx.price)}</div></div>
-      <div class="field"><div class="label">Commission Amount / Rate</div><div class="value">${tx.commission_amount ? fmtPrice(tx.commission_amount) : tx.commission_rate ? `${tx.commission_rate}%` : '—'}</div></div>
+      <div class="field"><div class="label">${fmt(tx.financial_price_label || "Target")} Price</div><div class="value">${fmtPrice(tx.price)}</div></div>
+      <div class="field"><div class="label">Commission Amount / Rate</div><div class="value">${tx.commission_amount ? fmtPrice(tx.commission_amount) : tx.commission_rate ? `${fmt(tx.commission_rate)}%` : '—'}</div></div>
     </div>
     <div class="grid-3">
       <div class="field"><div class="label">Tax Block / Lot</div><div class="value">${fmt(outline.taxBlock)} / ${fmt(outline.taxLot)}</div></div>
@@ -752,17 +602,17 @@ export default {
     <div class="card">
       <div class="card-title">Buyers & Sellers</div>
       <div class="field"><div class="label">Buyer(s)</div><div class="value">${fmt(outline.buyerName || (Array.isArray(outline.buyers) ? outline.buyers.map((b:any)=>b.name).join(', ') : ''))}</div></div>
-      <div class="field"><div class="label">Buyer Email / Phone</div><div class="value">${fmt(outline.buyerEmail)} ${outline.buyerPhone ? `• ${outline.buyerPhone}` : ''}</div></div>
+      ${url.searchParams.get('include_buyer_contacts')==='1'?`<div class="field"><div class="label">Buyer Email / Phone</div><div class="value">${fmt(outline.buyerEmail)} ${outline.buyerPhone ? `• ${fmt(outline.buyerPhone)}` : ''}</div></div>`:''}
       <div style="margin-top: 10px;" className="field"><div class="label">Seller(s)</div><div class="value">${fmt(outline.sellerName || (Array.isArray(outline.sellers) ? outline.sellers.map((s:any)=>s.name).join(', ') : ''))}</div></div>
-      <div class="field"><div class="label">Seller Email / Phone</div><div class="value">${fmt(outline.sellerEmail)} ${outline.sellerPhone ? `• ${outline.sellerPhone}` : ''}</div></div>
+      ${url.searchParams.get('include_seller_contacts')==='1'?`<div class="field"><div class="label">Seller Email / Phone</div><div class="value">${fmt(outline.sellerEmail)} ${outline.sellerPhone ? `• ${fmt(outline.sellerPhone)}` : ''}</div></div>`:''}
     </div>
 
     <div class="card">
       <div class="card-title">Representation & Agencies</div>
       <div class="field"><div class="label">Selling Agent / Agency</div><div class="value">${fmt(outline.sellingAgentName)} (${fmt(outline.sellingAgencyName)})</div></div>
-      <div class="field"><div class="label">Selling Agent Contact</div><div class="value">${fmt(outline.sellingAgentEmail)} ${outline.sellingAgentCell ? `• ${outline.sellingAgentCell}` : ''}</div></div>
+      <div class="field"><div class="label">Selling Agent Contact</div><div class="value">${fmt(outline.sellingAgentEmail)} ${outline.sellingAgentCell ? `• ${fmt(outline.sellingAgentCell)}` : ''}</div></div>
       <div style="margin-top: 10px;" className="field"><div class="label">Listing Agent / Agency</div><div class="value">${fmt(outline.listingAgentName)} (${fmt(outline.listingAgencyName)})</div></div>
-      <div class="field"><div class="label">Listing Agent Contact</div><div class="value">${fmt(outline.listingAgentEmail)} ${outline.listingAgentCell ? `• ${outline.listingAgentCell}` : ''}</div></div>
+      <div class="field"><div class="label">Listing Agent Contact</div><div class="value">${fmt(outline.listingAgentEmail)} ${outline.listingAgentCell ? `• ${fmt(outline.listingAgentCell)}` : ''}</div></div>
     </div>
   </div>
 
@@ -770,9 +620,9 @@ export default {
     <div class="card">
       <div class="card-title">Attorneys</div>
       <div class="field"><div class="label">Buyer's Attorney</div><div class="value">${fmt(outline.buyerAttorneyName)}</div></div>
-      <div class="field"><div class="label">Contact</div><div class="value">${fmt(outline.buyerAttorneyEmail)} ${outline.buyerAttorneyPhone ? `• ${outline.buyerAttorneyPhone}` : ''}</div></div>
+      <div class="field"><div class="label">Contact</div><div class="value">${fmt(outline.buyerAttorneyEmail)} ${outline.buyerAttorneyPhone ? `• ${fmt(outline.buyerAttorneyPhone)}` : ''}</div></div>
       <div style="margin-top: 10px;" className="field"><div class="label">Seller's Attorney</div><div class="value">${fmt(outline.sellerAttorneyName)}</div></div>
-      <div class="field"><div class="label">Contact</div><div class="value">${fmt(outline.sellerAttorneyEmail)} ${outline.sellerAttorneyPhone ? `• ${outline.sellerAttorneyPhone}` : ''}</div></div>
+      <div class="field"><div class="label">Contact</div><div class="value">${fmt(outline.sellerAttorneyEmail)} ${outline.sellerAttorneyPhone ? `• ${fmt(outline.sellerAttorneyPhone)}` : ''}</div></div>
     </div>
 
     <div class="card">
@@ -783,7 +633,7 @@ export default {
         <div class="field"><div class="label">Mortgage Amount</div><div class="value">${fmtPrice(outline.mortgageAmount)}</div></div>
         <div class="field"><div class="label">Cash at Closing</div><div class="value">${fmtPrice(outline.cashAtClosing)}</div></div>
       </div>
-      <div class="field"><div class="label">Loan Officer</div><div class="value">${fmt(outline.loanOfficerName)} ${outline.loanOfficerPhone ? `(${outline.loanOfficerPhone})` : ''}</div></div>
+      <div class="field"><div class="label">Loan Officer</div><div class="value">${fmt(outline.loanOfficerName)} ${outline.loanOfficerPhone ? `(${fmt(outline.loanOfficerPhone)})` : ''}</div></div>
     </div>
   </div>
 
@@ -794,7 +644,7 @@ export default {
       <div class="field"><div class="label">Inspection Contingency</div><div class="value">${fmt(outline.inspectionDate || tx.home_inspection_date)}</div></div>
       <div class="field"><div class="label">Mortgage Commitment Date</div><div class="value">${fmt(outline.mortgageCommitmentDate || tx.pending_date)}</div></div>
     </div>
-    ${outline.notes ? `<div class="field" style="margin-top:8px;"><div class="label">Notes</div><div class="value">${outline.notes}</div></div>` : ''}
+    ${outline.notes ? `<div class="field" style="margin-top:8px;"><div class="label">Notes</div><div class="value">${fmt(outline.notes)}</div></div>` : ''}
   </div>
 
   <div class="footer">
@@ -809,49 +659,12 @@ export default {
         return new Response(html, {
           headers: {
             'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control':'no-store',
             'Content-Disposition': `inline; filename="Deal_Outline_${tx.name.replace(/[^a-zA-Z0-9]/g, '_')}.html"`
           }
         })
       }
 
-
-      // Add team member
-      const txTeamMatch = path.match(/^\/api\/transactions\/([^/]+)\/team$/)
-      if (txTeamMatch && method === 'POST') {
-        const txId = txTeamMatch[1]
-        const body: any = await request.json()
-
-        // Ensure user belongs to the tenant
-        const userExists = await env.DB.prepare('SELECT id FROM users WHERE id = ? AND tenant_id = ?').bind(body.user_id, tenantId).first()
-        if (!userExists) return err('User not found in this workspace', 404)
-
-        const existing = await env.DB.prepare('SELECT id FROM transaction_team WHERE transaction_id = ? AND user_id = ?').bind(txId, body.user_id).first()
-        if (existing) return err('User is already on the team', 400)
-
-        // Check if there are already 4 team members
-        const countRes = await env.DB.prepare('SELECT COUNT(*) as count FROM transaction_team WHERE transaction_id = ?').bind(txId).first<{ count: number }>()
-        if (countRes && countRes.count >= 4) {
-          return err('Maximum 4 team members allowed per deal', 400)
-        }
-        await env.DB.prepare(`
-          INSERT INTO transaction_team (id, transaction_id, tenant_id, user_id, role)
-          VALUES (?, ?, ?, ?, ?)
-        `).bind(newId(), txId, tenantId, body.user_id, body.role || 'co-agent').run()
-
-        return ok({ success: true })
-      }
-
-      // Remove team member
-      const txTeamDeleteMatch = path.match(/^\/api\/transactions\/([^/]+)\/team\/([^/]+)$/)
-      if (txTeamDeleteMatch && method === 'DELETE') {
-        const txId = txTeamDeleteMatch[1]
-        const targetUserId = txTeamDeleteMatch[2]
-
-        await env.DB.prepare('DELETE FROM transaction_team WHERE transaction_id = ? AND user_id = ? AND tenant_id = ?')
-          .bind(txId, targetUserId, tenantId).run()
-
-        return ok({ success: true })
-      }
 
       // Add a single task
       const txTasksMatch = path.match(/^\/api\/transactions\/([^/]+)\/tasks$/)
@@ -1200,8 +1013,8 @@ export default {
           let outline: unknown
           try { outline = JSON.parse(nextPartiesInvolved) } catch { /* legacy free-text outline */ }
           if (outline && typeof outline === 'object' && !Array.isArray(outline)) {
-            if (isAssistant && !canAccessContacts) return err('Contact access required to synchronize outline parties',403)
-            writes.push(...await outlinePosting(env.DB,tenantId,existing.assigned_to || effectiveUserId || userId,txId,outline as Record<string,unknown>))
+            if ((isAssistant && !canAccessContacts) || request.headers.get('X-Internal-CRM-Read')!=='1') return err('CRM access required to synchronize outline contacts',403)
+            writes.push(...await outlinePosting(env.DB,tenantId,existing.assigned_to || effectiveUserId || userId,txId,outline as Record<string,unknown>,{userId,role}))
           }
         }
         if (isAssistant) writes.push(env.DB.prepare(`INSERT INTO transaction_outcomes
@@ -1696,6 +1509,7 @@ function validateOfferDetails(offer: any): { valid: boolean; error?: string } {
 
       return err('Transactions endpoint not found', 404)
     } catch (e: any) {
+      if(e?.message==='Inventory ownership unavailable')return err('Inventory ownership unavailable. Retry shortly.',503)
       return err(e.message, 500)
     }
   }

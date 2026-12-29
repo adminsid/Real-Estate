@@ -1,3 +1,4 @@
+import { useWorkspaceDateTime } from '@/hooks/useWorkspaceDateTime'
 import { useState, useMemo } from 'react'
 import { useTransactionDetail } from './TransactionContext'
 import { CalendarDays, ChevronLeft, ChevronRight, CheckCircle2, Clock, CalendarRange, AlertCircle } from 'lucide-react'
@@ -14,6 +15,7 @@ type CalendarEvent = {
 }
 
 export function TransactionCalendarTab() {
+  const { formatDate } = useWorkspaceDateTime()
   const { data } = useTransactionDetail()
   const { transaction: tx, tasks = [] } = data
 
@@ -232,12 +234,7 @@ export function TransactionCalendarTab() {
             <div className="bg-white rounded-xl p-3 border shadow-sm">
               <p className="text-[10px] uppercase font-bold text-gray-400 leading-none">Date Selected</p>
               <p className="text-sm font-extrabold text-gray-900 mt-1">
-                {new Date(selectedDateStr + 'T00:00:00').toLocaleDateString('en-US', {
-                  weekday: 'short',
-                  month: 'short',
-                  day: 'numeric',
-                  year: 'numeric'
-                })}
+                {formatDate(selectedDateStr + 'T00:00:00')}
               </p>
             </div>
 

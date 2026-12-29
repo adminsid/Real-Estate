@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import type { D1Database } from '@cloudflare/workers-types'
 import worker from '../index'
 
 function request(sourceId: string) {
@@ -144,5 +145,240 @@ describe('CRM sourced contacts', () => {
       assigned_to_name: 'Alex Agent',
       assigned_to_role: 'salesperson',
     })
+  })
+})
+
+describe('CRM admin/broker assignment features', () => {
+  it('supports admin_assigned filter for brokers/admins', async () => {
+    const queries: string[] = []
+    const DB = {
+      prepare: vi.fn((sql: string) => {
+        queries.push(sql)
+        return {
+          bind: vi.fn(() => ({
+            all: vi.fn().mockResolvedValue({ results: [] }),
+            first: vi.fn().mockResolvedValue({ cnt: 0 }),
+          })),
+        }
+      }),
+    } as unknown as D1Database
+
+    const response = await worker.fetch(new Request(
+      'https://crm.internal/api/contacts?assigned_to=admin_assigned',
+      { headers: { 'X-User-Id': 'broker-a', 'X-Tenant-Id': 'tenant-a', 'X-User-Role': 'broker' } },
+    ), { DB })
+
+    expect(response.status).toBe(200)
+    const contactQueries = queries.filter((sql) => sql.includes('FROM contacts WHERE'))
+    expect(contactQueries).toHaveLength(2)
+    for (const sql of contactQueries) {
+      expect(sql).toContain("role IN ('admin', 'broker')")
+    }
+  })
+
+  it('rejects admin_assigned filter for non-admin/broker roles', async () => {
+    const DB = {
+      prepare: vi.fn(() => ({
+        bind: vi.fn(() => ({
+          all: vi.fn().mockResolvedValue({ results: [] }),
+          first: vi.fn().mockResolvedValue({ cnt: 0 }),
+        })),
+      })),
+    } as unknown as D1Database
+
+    const response = await worker.fetch(new Request(
+      'https://crm.internal/api/contacts?assigned_to=admin_assigned',
+      { headers: { 'X-User-Id': 'agent-a', 'X-Tenant-Id': 'tenant-a', 'X-User-Role': 'salesperson' } },
+    ), { DB })
+
+    // Should fall through to default assigned_to = agent-a behavior, not apply admin_assigned filter
+    expect(response.status).toBe(200)
+  })
+
+  it('bulk assign creates audit log when reassigning from admin/broker', async () => {
+    const auditLogs: any[] = []
+    const DB = {
+      batch: vi.fn(async (stmts: any[]) => Promise.all(stmts.map(s => s.run()))),
+      prepare: vi.fn((sql: string) => ({
+        bind: vi.fn((...values: unknown[]) => ({
+          first: vi.fn(async () => {
+            if (sql.includes('FROM users WHERE id = ? AND tenant_id = ? AND is_active = 1')) {
+              const userId = String(values[0])
+              if (userId === 'agent-b') return { id: 'agent-b', role: 'salesperson' }
+              if (userId === 'admin-a') return { id: 'admin-a', role: 'admin' }
+              return { id: userId, role: 'salesperson' }
+            }
+            if (sql.includes('FROM users WHERE id = ? AND tenant_id = ?')) {
+              const userId = String(values[0])
+              if (userId === 'admin-a') return { role: 'admin' }
+              return { role: 'salesperson' }
+            }
+            return null
+          }),
+          all: vi.fn(async () => {
+            if (sql.includes('FROM contacts WHERE id IN')) {
+              return { results: [{ id: 'con-1', assigned_to: 'admin-a' }] }
+            }
+            return { results: [] }
+          }),
+          run: vi.fn(async () => {
+            if (sql.includes('INSERT INTO directory_events')) {
+              const changes = JSON.parse(String(values[5]))
+              auditLogs.push(changes)
+            }
+            return { success: true }
+          }),
+        })),
+      })),
+    } as unknown as D1Database
+
+    const response = await worker.fetch(new Request('https://crm.internal/api/contacts/bulk/assign', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-User-Id': 'broker-a',
+        'X-Tenant-Id': 'tenant-a',
+        'X-User-Role': 'broker',
+      },
+      body: JSON.stringify({ contactIds: ['con-1'], assignedTo: 'agent-b' }),
+    }), { DB })
+
+    expect(response.status).toBe(200)
+    expect(auditLogs).toHaveLength(1)
+    expect(auditLogs[0]).toMatchObject({
+      previous_assignee: 'admin-a',
+      previous_assignee_role: 'admin',
+      new_assignee: 'agent-b',
+      new_assignee_role: 'salesperson',
+      direction: 'from_admin_broker',
+    })
+  })
+
+  it('bulk assign creates audit log when reassigning to admin/broker', async () => {
+    const auditLogs: any[] = []
+    const DB = {
+      batch: vi.fn(async (stmts: any[]) => Promise.all(stmts.map(s => s.run()))),
+      prepare: vi.fn((sql: string) => ({
+        bind: vi.fn((...values: unknown[]) => ({
+          first: vi.fn(async () => {
+            if (sql.includes('FROM users WHERE id = ? AND tenant_id = ? AND is_active = 1')) {
+              const userId = String(values[0])
+              if (userId === 'admin-b') return { id: 'admin-b', role: 'admin' }
+              return { id: userId, role: 'salesperson' }
+            }
+            if (sql.includes('FROM users WHERE id = ? AND tenant_id = ?')) {
+              const userId = String(values[0])
+              if (userId === 'agent-a') return { role: 'salesperson' }
+              return { role: 'admin' }
+            }
+            return null
+          }),
+          all: vi.fn(async () => {
+            if (sql.includes('FROM contacts WHERE id IN')) {
+              return { results: [{ id: 'con-1', assigned_to: 'agent-a' }] }
+            }
+            return { results: [] }
+          }),
+          run: vi.fn(async () => {
+            if (sql.includes('INSERT INTO directory_events')) {
+              const changes = JSON.parse(String(values[5]))
+              auditLogs.push(changes)
+            }
+            return { success: true }
+          }),
+        })),
+      })),
+    } as unknown as D1Database
+
+    const response = await worker.fetch(new Request('https://crm.internal/api/contacts/bulk/assign', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-User-Id': 'broker-a',
+        'X-Tenant-Id': 'tenant-a',
+        'X-User-Role': 'broker',
+      },
+      body: JSON.stringify({ contactIds: ['con-1'], assignedTo: 'admin-b' }),
+    }), { DB })
+
+    expect(response.status).toBe(200)
+    expect(auditLogs).toHaveLength(1)
+    expect(auditLogs[0]).toMatchObject({
+      previous_assignee: 'agent-a',
+      previous_assignee_role: 'salesperson',
+      new_assignee: 'admin-b',
+      new_assignee_role: 'admin',
+      direction: 'to_admin_broker',
+    })
+  })
+
+  it('single contact assign endpoint updates assignment and creates audit log', async () => {
+    const auditLogs: any[] = []
+    const DB = {
+      batch: vi.fn(async (stmts: any[]) => Promise.all(stmts.map(s => s.run()))),
+      prepare: vi.fn((sql: string) => ({
+        bind: vi.fn((...values: unknown[]) => ({
+          first: vi.fn(async () => {
+            if (sql.includes('FROM contacts WHERE id = ? AND tenant_id = ? AND is_active = 1')) {
+              return { id: 'con-1', assigned_to: 'admin-a' }
+            }
+            if (sql.includes('FROM users WHERE id = ? AND tenant_id = ? AND is_active = 1')) {
+              return { id: 'agent-b', role: 'salesperson' }
+            }
+            if (sql.includes('FROM users WHERE id = ? AND tenant_id = ?')) {
+              return { role: 'admin' }
+            }
+            return null
+          }),
+          run: vi.fn(async () => {
+            if (sql.includes('INSERT INTO directory_events')) {
+              const changes = JSON.parse(String(values[5]))
+              auditLogs.push(changes)
+            }
+            return { success: true }
+          }),
+        })),
+      })),
+    } as unknown as D1Database
+
+    const response = await worker.fetch(new Request('https://crm.internal/api/contacts/con-1/assign', {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-User-Id': 'broker-a',
+        'X-Tenant-Id': 'tenant-a',
+        'X-User-Role': 'broker',
+      },
+      body: JSON.stringify({ assignedTo: 'agent-b' }),
+    }), { DB })
+
+    expect(response.status).toBe(200)
+    const body = await response.json()
+    expect(body.data.updated).toBe(true)
+    expect(auditLogs).toHaveLength(1)
+    expect(auditLogs[0].direction).toBe('from_admin_broker')
+  })
+
+  it('rejects single contact assign for non-admin/broker', async () => {
+    const DB = {
+      prepare: vi.fn(() => ({
+        bind: vi.fn(() => ({
+          first: vi.fn().mockResolvedValue(null),
+        })),
+      })),
+    } as unknown as D1Database
+
+    const response = await worker.fetch(new Request('https://crm.internal/api/contacts/con-1/assign', {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-User-Id': 'agent-a',
+        'X-Tenant-Id': 'tenant-a',
+        'X-User-Role': 'salesperson',
+      },
+      body: JSON.stringify({ assignedTo: 'agent-b' }),
+    }), { DB })
+
+    expect(response.status).toBe(403)
   })
 })

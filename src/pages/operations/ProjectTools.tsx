@@ -1,7 +1,16 @@
+import { useWorkspaceDateTime } from '@/hooks/useWorkspaceDateTime'
 import { MemberIdentity } from './MemberIdentity'
-import { WorkspaceRecordPicker } from './WorkspaceRecordPicker'
 import { useOperationsDialog } from './useOperationsDialog'
-import { useState, type FormEvent } from 'react'
+import {
+  useState,
+  useRef,
+  useEffect,
+  lazy,
+  Suspense,
+  type FormEvent,
+} from 'react'
+import type { ProjectLive } from './useProjectLive'
+const SharedTaskText = lazy(() => import('./SharedTaskText'))
 import { Link } from 'react-router-dom'
 import { ArrowUpRight, Download, X } from 'lucide-react'
 import { useAuth } from '@/context/AuthContext'
@@ -15,6 +24,7 @@ import {
   mlsTaskDueDate,
   type OperationsMember,
   type ProjectRecord,
+  type ProjectAsset,
   type ProjectTask,
   type ProjectStage,
 } from '@/domain/operations'
@@ -30,6 +40,9 @@ function localDateTime(value: string) {
 
 export function TaskDrawer({
   task,
+  live,
+  onCanonicalTask,
+  onSharedPending,
   project,
   members,
   busy,
@@ -40,31 +53,116 @@ export function TaskDrawer({
   error,
 }: {
   task: ProjectTask
+  live?: ProjectLive
+  onSharedPending?: (pending: boolean) => void
+  onCanonicalTask?: (task: ProjectTask, version?: number) => void
   project: ProjectRecord
   members: OperationsMember[]
   busy: boolean
   onClose: () => void
-  onSave: (task: ProjectTask) => Promise<boolean>
+  onSave: (
+    task: ProjectTask,
+    expected: ProjectTask | null,
+    sharedFields?: string[],
+    expectedAssets?: ProjectAsset[],
+  ) => Promise<boolean>
   onComment: (message: string) => Promise<boolean>
   onDelete: () => Promise<boolean>
   error: string
 }) {
+  const { formatDate, formatDateTime } = useWorkspaceDateTime()
   const { user } = useAuth()
-  const dialog = useOperationsDialog(onClose, busy)
+  const [sharedPending, setSharedPending] = useState<Record<string, boolean>>(
+    {},
+  )
+  const waiting = Object.values(sharedPending).some(Boolean)
+  const dialog = useOperationsDialog(onClose, busy || waiting)
   const [draft, setDraft] = useState(task),
     [comment, setComment] = useState(''),
     [localError, setLocalError] = useState('')
+  const reviewAssets = useRef(project.assets)
+  const baseline = useRef(task)
+  const persisted = project.tasks.some((value) => value.id === task.id)
+  useEffect(() => {
+    const previous = baseline.current
+    setDraft((current) => {
+      const next = { ...current },
+        base = { ...previous }
+      const reviewedContentChanged = [
+        'description',
+        'caption',
+        'title',
+        'assetIds',
+        'platform',
+      ].some(
+        (key) =>
+          JSON.stringify(previous[key as keyof ProjectTask]) !==
+          JSON.stringify(task[key as keyof ProjectTask]),
+      )
+      for (const key of Object.keys(task) as (keyof ProjectTask)[]) {
+        if (
+          JSON.stringify(current[key]) === JSON.stringify(previous[key]) ||
+          JSON.stringify(current[key]) === JSON.stringify(task[key]) ||
+          key === 'description' ||
+          key === 'caption'
+        ) {
+          Object.assign(next, { [key]: task[key] })
+          Object.assign(base, { [key]: task[key] })
+        }
+      }
+      if (
+        reviewedContentChanged &&
+        ['approved', 'done'].includes(current.status) &&
+        current.status !== previous.status
+      ) {
+        next.status = task.status
+        base.status = task.status
+        setLocalError(
+          'The content changed during review. Review the saved version before approving.',
+        )
+      }
+      baseline.current = base
+      return next
+    })
+  }, [task])
+  const focusTask=live?.focus
+  useEffect(() => {
+    focusTask?.(task.id, 'task')
+    return () => focusTask?.()
+  }, [focusTask, task.id])
+  const pendingFields = useRef<Record<string, boolean>>({})
+  const textPending = (field: string, pending: boolean) => {
+    pendingFields.current[field] = pending
+    setSharedPending({ ...pendingFields.current })
+    onSharedPending?.(Object.values(pendingFields.current).some(Boolean))
+  }
+  useEffect(() => () => onSharedPending?.(false), [onSharedPending])
   const patch = (value: Partial<ProjectTask>) =>
     setDraft((current) => ({ ...current, ...value }))
   const canApprove =
-    ['admin', 'broker'].includes(user?.role || '') ||
-    draft.approverId === user?.id
+    user?.role !== 'assistant' &&
+    (['admin', 'broker'].includes(user?.role || '') ||
+      draft.approverId === user?.id)
   const blockers = project.tasks.filter((t) => t.blockedBy === task.id)
   const saved = project.tasks.some((t) => t.id === task.id)
   async function submit(e: FormEvent) {
     e.preventDefault()
     setLocalError('')
-    if (await onSave(draft)) setLocalError('')
+    if (waiting) {
+      setLocalError(
+        'Wait for shared text to finish saving before updating this deliverable.',
+      )
+      return
+    }
+    if (
+      await onSave(
+        draft,
+        persisted ? baseline.current : null,
+        persisted && live ? ['description', 'caption'] : [],
+        reviewAssets.current,
+      )
+    )
+      setLocalError('')
     else
       setLocalError(
         'Changes were not saved. Review the message below and retry.',
@@ -92,7 +190,7 @@ export function TaskDrawer({
           </div>
           <button
             aria-label="Close deliverable"
-            disabled={busy}
+            disabled={busy || waiting}
             onClick={onClose}
           >
             <X size={18} />
@@ -107,7 +205,7 @@ export function TaskDrawer({
           <span className={`ops-pill status-${draft.status}`}>
             {STATUS_LABELS[draft.status]}
           </span>
-          <span>{dateOnly(draft.dueDate) || 'Set a deadline'}</span>
+          <span>{formatDate(dateOnly(draft.dueDate)) || 'Set a deadline'}</span>
         </div>
         <form onSubmit={(e) => void submit(e)}>
           <fieldset disabled={busy}>
@@ -158,6 +256,7 @@ export function TaskDrawer({
               <label>
                 Owner
                 <select
+                  aria-label="Owner"
                   value={draft.ownerId}
                   onChange={(e) => {
                     const member = members.find((m) => m.id === e.target.value)
@@ -192,12 +291,29 @@ export function TaskDrawer({
               <summary>Instructions</summary>
               <label>
                 Instructions
-                <textarea
-                  rows={3}
-                  maxLength={5000}
-                  value={draft.description}
-                  onChange={(e) => patch({ description: e.target.value })}
-                />
+                {persisted && live ? (
+                  <Suspense
+                    fallback={<p role="status">Loading shared instructions…</p>}
+                  >
+                    <SharedTaskText
+                      task={task}
+                      field="description"
+                      live={live}
+                      onValue={(value) => patch({ description: value })}
+                      onSaved={(value, version) =>
+                        onCanonicalTask?.(value, version)
+                      }
+                      onPending={textPending}
+                    />
+                  </Suspense>
+                ) : (
+                  <textarea
+                    rows={3}
+                    maxLength={5000}
+                    value={draft.description}
+                    onChange={(e) => patch({ description: e.target.value })}
+                  />
+                )}
               </label>
             </details>
             <details className="ops-detail-group">
@@ -236,6 +352,7 @@ export function TaskDrawer({
                 <label className="ops-check">
                   <input
                     type="checkbox"
+                    disabled={!project.capabilities?.manage}
                     checked={draft.requiresApproval}
                     onChange={(e) =>
                       patch({ requiresApproval: e.target.checked })
@@ -246,15 +363,18 @@ export function TaskDrawer({
                 <label>
                   Approver
                   <select
+                    disabled={!project.capabilities?.manage}
                     value={draft.approverId}
                     onChange={(e) => patch({ approverId: e.target.value })}
                   >
                     <option value="">Broker / admin</option>
-                    {members.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.name}
-                      </option>
-                    ))}
+                    {members
+                      .filter((m) => m.role !== 'assistant')
+                      .map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.name}
+                        </option>
+                      ))}
                   </select>
                 </label>
               </div>
@@ -348,12 +468,29 @@ export function TaskDrawer({
               </div>
               <label>
                 Caption / content
-                <textarea
-                  rows={5}
-                  value={draft.caption}
-                  maxLength={5000}
-                  onChange={(e) => patch({ caption: e.target.value })}
-                />
+                {persisted && live ? (
+                  <Suspense
+                    fallback={<p role="status">Loading shared caption…</p>}
+                  >
+                    <SharedTaskText
+                      task={task}
+                      field="caption"
+                      live={live}
+                      onValue={(value) => patch({ caption: value })}
+                      onSaved={(value, version) =>
+                        onCanonicalTask?.(value, version)
+                      }
+                      onPending={textPending}
+                    />
+                  </Suspense>
+                ) : (
+                  <textarea
+                    rows={5}
+                    value={draft.caption}
+                    maxLength={5000}
+                    onChange={(e) => patch({ caption: e.target.value })}
+                  />
+                )}
               </label>
               <label>
                 Scheduling or published link
@@ -396,7 +533,11 @@ export function TaskDrawer({
               <button type="button" onClick={onClose}>
                 Cancel
               </button>
-              <button type="submit" className="ops-primary">
+              <button
+                type="submit"
+                disabled={waiting || busy}
+                className="ops-primary"
+              >
                 {busy ? 'Saving…' : 'Save deliverable'}
               </button>
             </div>
@@ -416,7 +557,7 @@ export function TaskDrawer({
                         id={c.authorId}
                         members={members}
                       />
-                      <small>{new Date(c.createdAt).toLocaleString()}</small>
+                      <small>{formatDateTime(c.createdAt)}</small>
                     </div>
                     <p>{c.message}</p>
                   </article>
@@ -437,20 +578,23 @@ export function TaskDrawer({
             >
               Post comment
             </button>
-            <details className="ops-remove">
-              <summary>Remove deliverable</summary>
-              <p>
-                Remove this deliverable from the plan. Comments stay in project
-                history.
-              </p>
-              <button
-                disabled={busy}
-                className="ops-danger"
-                onClick={() => void onDelete()}
-              >
-                Remove from project
-              </button>
-            </details>
+            {(!task.requiresApproval ||
+              ['admin', 'broker'].includes(user?.role || '')) && (
+              <details className="ops-remove">
+                <summary>Remove deliverable</summary>
+                <p>
+                  Remove this deliverable from the plan. Comments stay in
+                  project history.
+                </p>
+                <button
+                  disabled={busy}
+                  className="ops-danger"
+                  onClick={() => void onDelete()}
+                >
+                  Remove from project
+                </button>
+              </details>
+            )}
           </section>
         )}
       </section>
@@ -477,8 +621,7 @@ export function ProjectSettings({
   onDelete: (confirmation: string) => Promise<boolean>
   error: string
 }) {
-  const [recordBusy, setRecordBusy] = useState(false)
-  const dialog = useOperationsDialog(onClose, busy || recordBusy)
+  const dialog = useOperationsDialog(onClose, busy)
   const { user } = useAuth()
   const [deleteConfirmation, setDeleteConfirmation] = useState('')
   const [draft, setDraft] = useState(project),
@@ -576,16 +719,12 @@ export function ProjectSettings({
       >
         <div className="ops-section-heading">
           <h2 id="settings-title">Project settings</h2>
-          <button
-            disabled={busy || recordBusy}
-            aria-label="Close settings"
-            onClick={onClose}
-          >
+          <button disabled={busy} aria-label="Close settings" onClick={onClose}>
             <X size={18} />
           </button>
         </div>
         <form onSubmit={(e) => void submit(e)}>
-          <fieldset disabled={busy || recordBusy}>
+          <fieldset disabled={busy}>
             <label>
               Project name
               <input
@@ -598,11 +737,12 @@ export function ProjectSettings({
             <div className="ops-form-grid">
               <label>
                 Project lead
-                <input
-                  maxLength={120}
-                  value={draft.owner}
-                  onChange={(e) => patch({ owner: e.target.value })}
+                <MemberIdentity
+                  name={draft.owner}
+                  id={draft.ownerUserId}
+                  members={members}
                 />
+                <small>Manage ownership in Project team.</small>
               </label>
               <label>
                 Current phase
@@ -776,77 +916,6 @@ export function ProjectSettings({
                 the withdrawn/cancelled 60-day exception to the MLS deliverable.
               </p>
             </details>
-            <details className="ops-detail-group">
-              <summary>Linked workspace records</summary>
-              <p className="ops-hint">
-                Search existing records first. Select a match or create one,
-                then save settings.
-              </p>
-              <WorkspaceRecordPicker
-                kind="contact"
-                value={draft.crmContactId}
-                onChange={(crmContactId) => patch({ crmContactId })}
-                address={draft.propertyAddress}
-                clientName={draft.clientName}
-                onBusy={setRecordBusy}
-              />
-              <WorkspaceRecordPicker
-                kind="listing"
-                value={draft.listingId}
-                onChange={(listingId) => patch({ listingId })}
-                address={draft.propertyAddress}
-                clientName={draft.clientName}
-                onBusy={setRecordBusy}
-              />
-              <WorkspaceRecordPicker
-                kind="deal"
-                value={draft.dealId}
-                onChange={(dealId) => patch({ dealId })}
-                address={draft.propertyAddress}
-                clientName={draft.clientName}
-                onBusy={setRecordBusy}
-              />
-            </details>
-            <details className="ops-detail-group">
-              <summary>
-                Project collaborators ·{' '}
-                {draft.workflow.collaboratorIds?.length || 0}
-              </summary>
-              <p className="ops-hint">
-                Choose the people working on this project. Deliverables keep
-                their own assignees.
-              </p>
-              <div className="ops-team-picker">
-                {members.map((member) => (
-                  <label key={member.id} className="ops-check">
-                    <input
-                      type="checkbox"
-                      checked={
-                        draft.workflow.collaboratorIds?.includes(member.id) ||
-                        false
-                      }
-                      onChange={(e) =>
-                        workflow({
-                          collaboratorIds: e.target.checked
-                            ? [
-                                ...(draft.workflow.collaboratorIds || []),
-                                member.id,
-                              ]
-                            : (draft.workflow.collaboratorIds || []).filter(
-                                (id) => id !== member.id,
-                              ),
-                        })
-                      }
-                    />
-                    <MemberIdentity
-                      name={member.name}
-                      id={member.id}
-                      members={members}
-                    />
-                  </label>
-                ))}
-              </div>
-            </details>
             {error && (
               <div className="ops-error" role="alert">
                 {error}
@@ -897,10 +966,7 @@ export function ProjectSettings({
             </label>
           </div>
           <div className="ops-actions">
-            <button
-              disabled={busy || recordBusy || !anchor}
-              onClick={() => void apply()}
-            >
+            <button disabled={busy || !anchor} onClick={() => void apply()}>
               Add missing deliverables
             </button>
             <button onClick={() => downloadContentPlan(project)}>
@@ -931,7 +997,7 @@ export function ProjectSettings({
             <button
               type="button"
               className="ops-danger"
-              disabled={busy || recordBusy || deleteConfirmation !== 'delete'}
+              disabled={busy || deleteConfirmation !== 'delete'}
               onClick={() => void onDelete(deleteConfirmation)}
             >
               Delete project permanently

@@ -1,22 +1,26 @@
+import { ClientAccessSettings } from './ClientAccessSettings'
+import { WorkspaceDateTimeSettings } from './WorkspaceDateTimeSettings'
+import { ProtocolsSettings } from './ProtocolsSettings'
 import { UserAvatar } from '@/components/common/UserAvatar'
 import { NotificationPreferences } from '@/components/feedback/NotificationPreferences'
 import { PilotFeedback } from '@/components/feedback/PilotFeedback'
 import { useSearchParams } from 'react-router-dom'
 import { OfflineNotesPage } from '@/pages/offline/OfflineNotes'
 import { useState, useEffect, useCallback } from 'react'
-import { Settings, Palette, User2, Shield, Download, Trash2, CheckCircle2, Globe, Key, Loader2, Navigation, Plus, Pencil, X, GripVertical, Eye, RotateCcw, WifiOff, Clock as ClockIcon } from 'lucide-react'
+import { Settings, Palette, User2, Shield, Download, Trash2, CheckCircle2, Globe, Key, Loader2, Navigation, Plus, Pencil, X, GripVertical, Eye, RotateCcw, WifiOff, Clock as ClockIcon, Wand2 } from 'lucide-react'
 import { Layout } from '@/components/layout/Layout'
 import { useAuth } from '@/context/AuthContext'
-import { DEFAULT_NAV_ITEMS, PROTECTED_NAV_IDS, type NavOverrideItem } from '@/utils/constants/navigation'
+import { confirmAction, toast } from '@/lib/feedback'
+import { DEFAULT_NAV_ITEMS, PROTECTED_NAV_IDS, resolveNavOverrides, type NavOverrideItem } from '@/utils/constants/navigation'
 import { saveHeaderPrefs, TIMEZONE_OPTIONS } from '@/components/layout/HeaderStatusWidget'
 
-type Tab = 'profile' | 'domains' | 'branding' | 'privacy' | 'data' | 'navigation' | 'preferences' | 'offline' | 'pilot'
+type Tab = 'client-access' | 'profile' | 'domains' | 'branding' | 'privacy' | 'data' | 'navigation' | 'preferences' | 'protocols' | 'offline' | 'pilot'
 
 export function SettingsPage() {
   const { user, branding, updateBranding, updateProfile, refreshUser } = useAuth()
   const [searchParams, setSearchParams] = useSearchParams()
   const requestedTab = searchParams.get('tab')
-  const activeTab = (['profile','domains','branding','privacy','data','navigation','preferences','offline','pilot'].includes(requestedTab || '') ? requestedTab : 'profile') as Tab
+  const activeTab = (['client-access','profile','domains','branding','privacy','data','navigation','preferences','protocols','offline','pilot'].includes(requestedTab || '') ? requestedTab : 'profile') as Tab
   const setActiveTab = (tab: Tab) => setSearchParams({ tab })
   const [photoBusy, setPhotoBusy] = useState(false)
   const [photoMessage, setPhotoMessage] = useState('')
@@ -52,6 +56,7 @@ export function SettingsPage() {
   const saveCcPrefs = () => {
     saveHeaderPrefs(ccPrefs)
     setCcSaved(true)
+    toast.success('Header status bar preferences saved.')
     setTimeout(() => setCcSaved(false), 2000)
   }
   const [workspaceDomain, setWorkspaceDomain] = useState(branding.customWorkspaceDomain || '')
@@ -90,10 +95,19 @@ export function SettingsPage() {
         body: JSON.stringify({ mfa_enabled: enabled ? 1 : 0 })
       })
       if (res.ok) {
-        alert(enabled ? 'Two-Factor Authentication has been enabled successfully!' : 'Two-Factor Authentication has been disabled.')
+        toast.success(
+          enabled
+            ? 'Two-Factor Authentication has been enabled.'
+            : 'Two-Factor Authentication has been disabled.',
+        )
+      } else {
+        setMfaEnabled(!enabled)
+        toast.error('Unable to update Two-Factor Authentication setting.')
       }
     } catch (e) {
       console.error(e)
+      setMfaEnabled(!enabled)
+      toast.error('Unable to update Two-Factor Authentication setting.')
     }
   }
 
@@ -124,6 +138,7 @@ export function SettingsPage() {
   function saveBranding() {
     updateBranding(localBranding)
     setSaved(true)
+    toast.success('Workspace branding saved.')
     setTimeout(() => setSaved(false), 2000)
   }
 
@@ -137,9 +152,11 @@ export function SettingsPage() {
         licenseNumber: profileLicenseNumber || undefined,
       })
       setProfileSaved(true)
+      toast.success('Profile information updated.')
       setTimeout(() => setProfileSaved(false), 2000)
     } catch (e) {
       console.error('Failed to save profile', e)
+      toast.error('Failed to save profile.')
     } finally {
       setProfileSaving(false)
     }
@@ -153,10 +170,11 @@ export function SettingsPage() {
         leadAppDomain: leadDomain || undefined,
       })
       setDomainSaved(true)
+      toast.success('Custom domain settings saved.')
       setTimeout(() => setDomainSaved(false), 2000)
     } catch (e) {
       console.error(e)
-      alert('Failed to save custom domains')
+      toast.error('Failed to save custom domains.')
     } finally {
       setDomainSaving(false)
     }
@@ -189,49 +207,86 @@ export function SettingsPage() {
     }
   }
 
-  const tabs: { id: Tab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
-    { id: 'profile', label: 'Profile', icon: User2 },
-    ...(isAdminOrBroker ? [{ id: 'domains' as Tab, label: 'Custom Domains', icon: Globe }] : []),
-    ...(isAdminOrBroker ? [{ id: 'branding' as Tab, label: 'Branding', icon: Palette }] : []),
-    { id: 'privacy', label: 'Privacy & alerts', icon: Shield },
-    { id: 'pilot', label: 'Feedback & pilot', icon: CheckCircle2 },
-    { id: 'data', label: 'Data & Export', icon: Download },
-    ...(user?.role === 'admin' ? [{ id: 'navigation' as Tab, label: 'Navigation', icon: Navigation }] : []),
-    { id: 'preferences' as Tab, label: 'Preferences', icon: ClockIcon },
-    { id: 'offline' as Tab, label: 'Offline access', icon: WifiOff },
+  const tabGroups: Array<{
+    group: string
+    items: Array<{ id: Tab; label: string; icon: React.ComponentType<{ className?: string }> }>
+  }> = [
+    {
+      group: 'Personal',
+      items: [
+        { id: 'profile', label: 'Profile', icon: User2 },
+        { id: 'preferences', label: 'Preferences', icon: ClockIcon },
+        { id: 'privacy', label: 'Privacy & alerts', icon: Shield },
+        { id: 'offline', label: 'Offline access', icon: WifiOff },
+        { id: 'pilot', label: 'Feedback & pilot', icon: CheckCircle2 },
+      ],
+    },
+    ...(isAdminOrBroker
+      ? [
+          {
+            group: 'Workspace & Brokerage',
+            items: [
+              { id: 'branding' as Tab, label: 'Branding', icon: Palette },
+              { id: 'domains' as Tab, label: 'Custom Domains', icon: Globe },
+              { id: 'client-access' as Tab, label: 'Client access', icon: Shield },
+              ...(user?.role === 'admin'
+                ? [{ id: 'navigation' as Tab, label: 'Navigation', icon: Navigation }]
+                : []),
+            ],
+          },
+        ]
+      : []),
+    {
+      group: 'Tools & Data',
+      items: [
+        { id: 'protocols', label: 'Protocols & LLM', icon: Wand2 },
+        { id: 'data', label: 'Data & Export', icon: Download },
+      ],
+    },
   ]
 
   return (
     <Layout title="Settings">
-      <div className="flex items-center gap-3 mb-6">
-        <div className="h-10 w-10 rounded-xl bg-gray-100 flex items-center justify-center">
-          <Settings className="h-5 w-5 text-gray-600" />
-        </div>
-        <div>
-          <h2 className="text-xl font-bold text-gray-800">Workspace Settings</h2>
-          <p className="text-sm text-gray-500">Manage your profile and workspace settings</p>
-        </div>
-      </div>
+      <div className="space-y-6">
+        <header className="flex flex-wrap items-center justify-between gap-4 border-b border-ws-border pb-4">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-ws-md border border-ws-border bg-ws-primary-soft text-ws-primary">
+              <Settings className="h-5 w-5" />
+            </div>
+            <div>
+              <h2 className="text-xl font-bold tracking-tight text-ws-ink-strong">Workspace Settings</h2>
+              <p className="text-sm text-ws-ink-muted">Manage your personal account, preferences, and brokerage configuration.</p>
+            </div>
+          </div>
+        </header>
 
       <div className="flex flex-col lg:flex-row gap-6">
         {/* ── Tab nav ──────────────────────────────────────────────── */}
-        <nav className="lg:w-52 flex-shrink-0">
-          <div className="bg-white rounded-2xl shadow-card border border-gray-100 p-2 flex overflow-x-auto lg:flex-col gap-1">
-            {tabs.map((tab) => (
-              <button
-                key={tab.id}
-                aria-label={tab.label}
-                aria-current={activeTab === tab.id ? 'page' : undefined}
-                onClick={() => setActiveTab(tab.id)}
-                className={`flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors shrink-0 lg:w-full text-left ${
-                  activeTab === tab.id
-                    ? 'bg-brand-navy text-white'
-                    : 'text-gray-600 hover:bg-gray-50'
-                }`}
-              >
-                <tab.icon className="h-4 w-4 flex-shrink-0" />
-                <span className="whitespace-nowrap">{tab.label}</span>
-              </button>
+        <nav aria-label="Settings navigation" className="lg:w-60 flex-shrink-0">
+          <div className="rounded-ws-lg border border-ws-border bg-ws-surface p-2.5 shadow-2xs flex overflow-x-auto lg:flex-col gap-3">
+            {tabGroups.map((section) => (
+              <div key={section.group} className="flex lg:flex-col gap-1 shrink-0">
+                <p className="hidden lg:block px-2.5 pt-1 pb-1 text-[10px] font-bold uppercase tracking-wider text-ws-ink-muted">
+                  {section.group}
+                </p>
+                {section.items.map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    aria-label={tab.label}
+                    aria-current={activeTab === tab.id ? 'page' : undefined}
+                    onClick={() => setActiveTab(tab.id)}
+                    className={`flex items-center gap-2.5 px-3 py-2 rounded-ws-sm text-xs font-semibold transition-colors shrink-0 lg:w-full text-left cursor-pointer ${
+                      activeTab === tab.id
+                        ? 'bg-ws-primary text-white shadow-2xs'
+                        : 'text-ws-ink-secondary hover:bg-ws-hover hover:text-ws-ink-strong'
+                    }`}
+                  >
+                    <tab.icon className="h-4 w-4 flex-shrink-0" />
+                    <span className="whitespace-nowrap">{tab.label}</span>
+                  </button>
+                ))}
+              </div>
             ))}
           </div>
         </nav>
@@ -239,13 +294,16 @@ export function SettingsPage() {
         {/* ── Content ──────────────────────────────────────────────── */}
         <div className="flex-1 min-w-0">
 
-          {activeTab === 'offline' && <div className="bg-white rounded-2xl shadow-card border border-gray-100"><OfflineNotesPage embedded /></div>}
+          {activeTab === 'client-access' && isAdminOrBroker && <ClientAccessSettings />}
+
+          {activeTab === 'protocols' && <ProtocolsSettings />}
+
+          {activeTab === 'offline' && <div className="rounded-ws-lg border border-ws-border bg-ws-surface shadow-2xs"><OfflineNotesPage embedded /></div>}
 
           {/* ── Profile ──────────────────────────────────────────── */}
           {activeTab === 'profile' && (
-            <>
             <div className="space-y-6">
-              <div className="bg-white rounded-2xl shadow-card border border-gray-100 p-6">
+              <div className="rounded-ws-lg border border-ws-border bg-ws-surface p-6 shadow-2xs">
                 <h3 className="font-bold text-gray-800 mb-5">Profile Information</h3>
                 {user ? (
                   <div className="space-y-4">
@@ -324,10 +382,8 @@ export function SettingsPage() {
                   <p className="text-gray-500 text-sm">Please <a href="/login" className="text-brand-navy font-semibold hover:underline">sign in</a> to manage your profile.</p>
                 )}
               </div>
-            </div>
-
             {/* Change Password */}
-            <div className="bg-white rounded-2xl shadow-card border border-gray-100 p-6">
+            <div className="rounded-ws-lg border border-ws-border bg-ws-surface p-6 shadow-2xs">
               <div className="flex items-center gap-3 mb-5">
                 <Key className="h-4 w-4 text-gray-600" />
                 <h3 className="font-bold text-gray-800">Change Password</h3>
@@ -367,16 +423,16 @@ export function SettingsPage() {
                 </button>
               </form>
             </div>
-            </>
+            </div>
           )}
 
           {/* ── Custom Domains — Admin/Broker only ──────────────────── */}
           {activeTab === 'domains' && isAdminOrBroker && (
             <div className="space-y-6">
-              <div className="bg-white rounded-2xl shadow-card border border-gray-100 p-6">
+              <div className="rounded-ws-lg border border-ws-border bg-ws-surface p-6 shadow-2xs">
                 <div className="flex items-center gap-3 mb-1">
-                  <Globe className="h-5 w-5 text-brand-navy" />
-                  <h3 className="font-bold text-gray-800 text-base">Custom Domains & Branding Routes</h3>
+                  <Globe className="h-5 w-5 text-ws-primary" />
+                  <h3 className="font-bold text-ws-ink-strong text-base">Custom Domains & Branding Routes</h3>
                 </div>
                 <p className="text-sm text-gray-500 mb-6">Manage tenant-level custom workspace domains and lead capture links for Prime America Real Estate.</p>
 
@@ -454,8 +510,8 @@ export function SettingsPage() {
 
           {/* ── Workspace Branding — Admin/Broker only ────────────── */}
           {activeTab === 'branding' && isAdminOrBroker && (
-            <div className="bg-white rounded-2xl shadow-card border border-gray-100 p-6">
-              <h3 className="font-bold text-gray-800 mb-1">Workspace Branding</h3>
+            <div className="rounded-ws-lg border border-ws-border bg-ws-surface p-6 shadow-2xs">
+              <h3 className="font-bold text-ws-ink-strong mb-1">Workspace Branding</h3>
               <p className="text-sm text-gray-500 mb-5">Set the company's identity across the entire workspace. Changes apply to all users.</p>
 
               <div className="space-y-4">
@@ -607,8 +663,8 @@ export function SettingsPage() {
 
           {/* ── Privacy ──────────────────────────────────────────── */}
           {activeTab === 'privacy' && (
-            <div className="bg-white rounded-2xl shadow-card border border-gray-100 p-6">
-              <h3 className="font-bold text-gray-800 mb-2">Privacy & Security</h3>
+            <div className="rounded-ws-lg border border-ws-border bg-ws-surface p-6 shadow-2xs">
+              <h3 className="font-bold text-ws-ink-strong mb-2">Privacy & Security</h3>
               <p className="text-sm text-gray-500 mb-5">Workspace profile access is managed by your company. Sharing a listing makes your agent contact profile visible on that public page.</p>
               <NotificationPreferences />
 
@@ -638,41 +694,46 @@ export function SettingsPage() {
 
           {/* ── Data & Export ─────────────────────────────────────── */}
           {activeTab === 'data' && (
-            <div className="bg-white rounded-2xl shadow-card border border-gray-100 p-6">
-              <h3 className="font-bold text-gray-800 mb-2">Data Management & Export</h3>
-              <p className="text-sm text-gray-500 mb-5">Export your workspace data or manage storage.</p>
+            <div className="rounded-ws-lg border border-ws-border bg-ws-surface p-6 shadow-2xs">
+              <h3 className="font-bold text-ws-ink-strong mb-2">Data Management & Export</h3>
+              <p className="text-sm text-ws-ink-muted mb-5">Export your workspace data or request account management actions.</p>
 
-              <div className="space-y-3">
+              <div className="space-y-2.5">
                 {[
-                  { label: 'Export CRM Contacts', description: 'Download all contacts as CSV', icon: Download },
-                  { label: 'Export MLS Listings', description: 'Download property listings as CSV', icon: Download },
-                  { label: 'Export Transactions', description: 'Download transaction history as CSV', icon: Download },
-                  { label: 'Full Workspace Export', description: 'Download all workspace data as ZIP', icon: Download },
+                  { label: 'Export CRM Contacts', description: 'Export contacts directly from the CRM or Address Book toolbar', href: '/marketing/crm', icon: Download },
+                  { label: 'Export Listings', description: 'Open Listings or Inventory Admin to manage and export property data', href: '/listings', icon: Download },
+                  { label: 'Export Showings Report', description: 'Download showing logs as CSV from Showing Reports', href: '/inventory/reporting', icon: Download },
+                  { label: 'Export Transactions', description: 'Open Deals & Transactions to review and export deal records', href: '/transactions/pipeline', icon: Download },
                 ].map((item) => (
-                  <button
+                  <a
                     key={item.label}
-                    className="flex items-center justify-between w-full bg-gray-50 hover:bg-gray-100 transition-colors rounded-xl p-4 text-left"
+                    href={item.href}
+                    className="flex items-center justify-between w-full rounded-ws-md border border-ws-border bg-ws-subtle/60 hover:bg-ws-hover transition-colors p-4 text-left"
                   >
                     <div className="flex items-center gap-3">
-                      <item.icon className="h-5 w-5 text-gray-500" />
+                      <item.icon className="h-4 w-4 text-ws-ink-muted" />
                       <div>
-                        <p className="font-medium text-gray-800 text-sm">{item.label}</p>
-                        <p className="text-xs text-gray-400">{item.description}</p>
+                        <p className="font-semibold text-ws-ink-strong text-sm">{item.label}</p>
+                        <p className="text-xs text-ws-ink-muted">{item.description}</p>
                       </div>
                     </div>
-                    <span className="text-xs text-brand-navy font-semibold">Export</span>
-                  </button>
+                    <span className="text-xs text-ws-link font-semibold">Open →</span>
+                  </a>
                 ))}
               </div>
 
-              <div className="mt-6 bg-red-50 rounded-xl p-4 border border-red-100">
+              <div className="mt-6 rounded-ws-md bg-red-50 p-4 border border-red-200/70">
                 <h4 className="font-semibold text-red-700 text-sm mb-1 flex items-center gap-2">
                   <Trash2 className="h-4 w-4" />
                   Danger Zone
                 </h4>
-                <p className="text-xs text-red-500 mb-3">These actions are irreversible. Please proceed with caution.</p>
-                <button className="text-sm font-medium text-red-600 border border-red-200 rounded-lg px-4 py-2 hover:bg-red-100 transition-colors">
-                  Delete Account & All Data
+                <p className="text-xs text-red-600 mb-3">Account deactivation and permanent data deletion require brokerage administrator approval.</p>
+                <button
+                  type="button"
+                  onClick={() => toast.info('Contact your brokerage administrator in Tenant Management to deactivate or remove an account.')}
+                  className="text-xs font-semibold text-red-700 border border-red-200 bg-white rounded-ws-sm px-3.5 py-2 hover:bg-red-100 transition-colors cursor-pointer"
+                >
+                  Request Account Removal
                 </button>
               </div>
             </div>
@@ -685,7 +746,8 @@ export function SettingsPage() {
           {/* ── Preferences: Command Center ─────────────────────────── */}
           {activeTab === 'preferences' && (
             <div className="space-y-6">
-              <div className="bg-white rounded-2xl shadow-card border border-gray-100 p-6">
+              <WorkspaceDateTimeSettings />
+              <div className="rounded-ws-lg border border-ws-border bg-ws-surface p-6 shadow-2xs">
                 <div className="flex items-center gap-3 mb-5">
                   <div className="h-9 w-9 rounded-xl bg-blue-50 flex items-center justify-center">
                     <ClockIcon className="h-5 w-5 text-blue-600" />
@@ -757,17 +819,18 @@ export function SettingsPage() {
                   <button
                     type="button"
                     onClick={saveCcPrefs}
-                    className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-brand-navy text-white text-sm font-semibold hover:opacity-90 transition-opacity"
+                    className="inline-flex items-center gap-1.5 px-5 py-2 rounded-ws-sm bg-ws-primary text-white text-xs font-semibold hover:bg-ws-primary-hover transition-colors cursor-pointer"
                   >
                     {ccSaved ? <CheckCircle2 className="h-4 w-4" /> : <Settings className="h-4 w-4" />}
                     {ccSaved ? 'Saved!' : 'Save Preferences'}
                   </button>
-                  <p className="text-xs text-gray-400">Changes apply immediately after saving</p>
+                  <p className="text-xs text-ws-ink-muted">Changes apply immediately after saving</p>
                 </div>
               </div>
             </div>
           )}
         </div>
+      </div>
       </div>
     </Layout>
   )
@@ -780,7 +843,7 @@ const ROLE_OPTIONS: NavOverrideItem['roleVisibility'][] = [
 ]
 
 const SECTION_OPTIONS = [
-  'core', 'operations', 'transactions', 'inventory', 'marketing', 'learning', 'hr', 'settings', 'custom'
+  'core', 'clients', 'operations', 'inventory', 'marketing', 'learning', 'hr', 'settings', 'custom'
 ]
 
 const BLANK_ITEM: NavOverrideItem = {
@@ -795,17 +858,9 @@ const BLANK_ITEM: NavOverrideItem = {
 }
 
 function NavManagementPanel({ branding, updateBranding }: { branding: any; updateBranding: (b: any) => Promise<void> }) {
-  const [items, setItems] = useState<NavOverrideItem[]>(() => {
-    try {
-      const ds = branding.dashboardSettings ? JSON.parse(branding.dashboardSettings) : {}
-      if (Array.isArray(ds.navOverrides) && ds.navOverrides.length > 0) {
-        return ds.navOverrides
-      }
-      return DEFAULT_NAV_ITEMS
-    } catch {
-      return DEFAULT_NAV_ITEMS
-    }
-  })
+  const [items, setItems] = useState<NavOverrideItem[]>(() =>
+    resolveNavOverrides(branding.dashboardSettings),
+  )
   const [modal, setModal] = useState<{ item: NavOverrideItem; isNew: boolean } | null>(null)
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
@@ -816,9 +871,10 @@ function NavManagementPanel({ branding, updateBranding }: { branding: any; updat
       const ds = branding.dashboardSettings ? JSON.parse(branding.dashboardSettings) : {}
       await updateBranding({ dashboardSettings: JSON.stringify({ ...ds, navOverrides: next }) })
       setSaved(true)
+      toast.success('Navigation settings saved.')
       setTimeout(() => setSaved(false), 2000)
     } catch (e) {
-      alert('Failed to save navigation settings')
+      toast.error('Failed to save navigation settings.')
     } finally {
       setSaving(false)
     }
@@ -828,7 +884,16 @@ function NavManagementPanel({ branding, updateBranding }: { branding: any; updat
   const openEdit = (item: NavOverrideItem) => setModal({ item: { ...item }, isNew: false })
 
   const handleResetDefaults = async () => {
-    if (!confirm('Reset all navigation items to the standard default configuration from source code?')) return
+    if (
+      !(await confirmAction({
+        title: 'Reset navigation to defaults?',
+        message: 'All custom navigation overrides will be replaced with the standard default configuration.',
+        confirmLabel: 'Reset Defaults',
+        tone: 'danger',
+      }))
+    ) {
+      return
+    }
     setItems(DEFAULT_NAV_ITEMS)
     await persistItems(DEFAULT_NAV_ITEMS)
   }
@@ -836,7 +901,7 @@ function NavManagementPanel({ branding, updateBranding }: { branding: any; updat
   const saveModal = async () => {
     if (!modal) return
     if (!modal.item.label.trim() || !modal.item.path.trim()) {
-      alert('Label and path are required.')
+      toast.warning('Label and path are required.')
       return
     }
     const next = modal.isNew
@@ -849,10 +914,10 @@ function NavManagementPanel({ branding, updateBranding }: { branding: any; updat
 
   const deleteItem = async (id: string) => {
     if (PROTECTED_NAV_IDS.has(id)) {
-      alert('This is a core navigation route and cannot be deleted. You can deactivate it instead.')
+      toast.warning('This is a core navigation route and cannot be deleted. You can deactivate it instead.')
       return
     }
-    if (!confirm('Delete this navigation item?')) return
+    if (!(await confirmAction('Delete this navigation item?'))) return
     const next = items.filter(i => i.id !== id)
     setItems(next)
     await persistItems(next)
@@ -860,7 +925,7 @@ function NavManagementPanel({ branding, updateBranding }: { branding: any; updat
 
   const toggleActive = async (id: string) => {
     if (PROTECTED_NAV_IDS.has(id)) {
-      alert('Core navigation items cannot be hidden this way. Edit them to change visibility.')
+      toast.warning('Core navigation items cannot be hidden this way. Edit them to change visibility.')
       return
     }
     const next = items.map(i => i.id === id ? { ...i, active: !i.active } : i)
@@ -870,7 +935,7 @@ function NavManagementPanel({ branding, updateBranding }: { branding: any; updat
 
   return (
     <div className="space-y-6">
-      <div className="bg-white rounded-2xl shadow-card border border-gray-100 p-6">
+      <div className="rounded-ws-lg border border-ws-border bg-ws-surface p-6 shadow-2xs">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
           <div>
             <h3 className="font-bold text-gray-800">Navigation Management</h3>

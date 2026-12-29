@@ -1,105 +1,73 @@
-import React, { createContext, useContext, useEffect, useState } from 'react'
+import { isPublicListingView } from '@/domain/listingRoutes'
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useLocation } from 'react-router-dom'
 import { useAuth } from './AuthContext'
+import {
+  createNotificationFeed,
+  emptyNotifications,
+  type NotificationSnapshot,
+} from '@/lib/notification-feed'
 
-interface Notification {
-  id: string
-  message: string
-  created_at: string
+type NotificationFeed = ReturnType<typeof createNotificationFeed>
+interface NotificationContextValue extends NotificationSnapshot {
+  refresh: () => Promise<void>
+  markRead: (id: string) => Promise<void>
+  markAllRead: () => Promise<void>
+  dismiss: (id: string) => Promise<void>
 }
+const NotificationContext = createContext<NotificationContextValue | null>(null)
 
-interface NotificationContextProps {
-  notifications: Notification[]
-}
-
-const NotificationContext = createContext<NotificationContextProps>({ notifications: [] })
-
-export function NotificationProvider({ children }: { children: React.ReactNode }) {
-  const location = useLocation()
-  const { isAuthenticated, isLoading } = useAuth()
-  const [notifications, setNotifications] = useState<Notification[]>([])
-  const [toasts, setToasts] = useState<Notification[]>([])
+export function NotificationProvider({ children }: { children: ReactNode }) {
+  const { pathname, search } = useLocation()
+  const { user, principal, isAuthenticated, isLoading } = useAuth()
+  const [state, setState] = useState<{ identity: string; snapshot: NotificationSnapshot }>(() => ({
+    identity: '',
+    snapshot: emptyNotifications(),
+  }))
+  const feed = useRef<NotificationFeed | null>(null)
+  const publicPage =
+    isPublicListingView(pathname, search) ||
+    ['/login', '/signup', '/verify-email', '/reset-password', '/accept-invite'].some((path) =>
+      pathname.startsWith(path)
+    )
+  const enabled = isAuthenticated && !isLoading && !publicPage
+  const identity = `${user?.tenantId}:${user?.id}:${user?.role}:${principal?.id || ''}`
 
   useEffect(() => {
-    if (
-      !isAuthenticated || isLoading ||
-      location.pathname.startsWith('/inventory/listings/') ||
-      location.pathname.startsWith('/login') ||
-      location.pathname.startsWith('/signup') ||
-      location.pathname.startsWith('/verify-email') ||
-      location.pathname.startsWith('/reset-password') ||
-      location.pathname.startsWith('/accept-invite')
-    ) {
-      return
-    }
-
-    let sse: EventSource | null = null
-    let reconnectTimer: ReturnType<typeof setTimeout> | undefined
-    let disposed = false
-
-    const connectSSE = () => {
-      if (disposed) return
-      sse = new EventSource('/api/notifications/stream')
-
-      sse.onmessage = (event) => {
-        try {
-          const row = JSON.parse(event.data) as Notification
-          setNotifications((prev) => [row, ...prev])
-          setToasts((prev) => [...prev, row])
-          
-          // Auto dismiss toast after 5 seconds
-          setTimeout(() => {
-            setToasts((prev) => prev.filter((t) => t.id !== row.id))
-          }, 5000)
-        } catch (e) {
-          console.error('Failed to parse notification SSE data', e)
-        }
-      }
-
-      sse.onerror = (e) => {
-        if (disposed) return
-        console.error('Notification SSE connection lost, reconnecting...', e)
-        sse?.close()
-        reconnectTimer = setTimeout(connectSSE, 5000) // retry after 5 seconds
-      }
-    }
-
-    connectSSE()
-
+    setState({ identity, snapshot: emptyNotifications() })
+    if (!enabled) return
+    const current = createNotificationFeed((snapshot) => setState({ identity, snapshot }), {
+      scope: `notifications:${user?.tenantId}:${user?.id}`,
+    })
+    feed.current = current
+    current.start()
     return () => {
-      disposed = true
-      clearTimeout(reconnectTimer)
-      sse?.close()
+      current.dispose()
+      if (feed.current === current) feed.current = null
     }
-  }, [location.pathname, isAuthenticated, isLoading])
+  }, [enabled, identity])
 
+  const snapshot =
+    enabled && state.identity === identity
+      ? state.snapshot
+      : { ...emptyNotifications(), loading: false }
   return (
-    <NotificationContext.Provider value={{ notifications }}>
+    <NotificationContext.Provider
+      value={{
+        ...snapshot,
+        refresh: () => feed.current?.refresh() || Promise.resolve(),
+        markRead: (id) => feed.current?.markRead(id) || Promise.resolve(),
+        markAllRead: () => feed.current?.markAllRead() || Promise.resolve(),
+        dismiss: (id) => feed.current?.dismiss(id) || Promise.resolve(),
+      }}
+    >
       {children}
-      {/* Toast container */}
-      <div className="fixed bottom-5 right-5 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none">
-        {toasts.map((toast) => (
-          <div
-            key={toast.id}
-            className="pointer-events-auto bg-brand-navy border border-brand-gold/40 text-white rounded-xl shadow-2xl p-4 flex flex-col gap-1 transition-all duration-300 animate-slide-in-right"
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-brand-gold tracking-wide uppercase">Workspace Alert</span>
-              <button
-                onClick={() => setToasts((prev) => prev.filter((t) => t.id !== toast.id))}
-                className="text-white/40 hover:text-white text-xs"
-              >
-                ✕
-              </button>
-            </div>
-            <p className="text-sm font-medium">{toast.message}</p>
-          </div>
-        ))}
-      </div>
     </NotificationContext.Provider>
   )
 }
 
 export function useNotifications() {
-  return useContext(NotificationContext)
+  const context = useContext(NotificationContext)
+  if (!context) throw new Error('Notifications require NotificationProvider')
+  return context
 }

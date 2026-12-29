@@ -1,3 +1,4 @@
+import { useWorkspaceDateTime } from '@/hooks/useWorkspaceDateTime'
 import { useState } from 'react'
 import { useAuth } from '@/context/AuthContext'
 import { useTransactionDetail } from './TransactionContext'
@@ -7,6 +8,7 @@ import {
 import clsx from 'clsx'
 
 export function TransactionDocumentsTab() {
+  const { formatDate } = useWorkspaceDateTime()
   const { user } = useAuth()
   const {
     id,
@@ -333,7 +335,7 @@ export function TransactionDocumentsTab() {
                                 <p className="text-sm font-bold truncate">{fileName}</p>
                               )}
                               <p className="text-[10px] text-gray-400">
-                                {doc.size_bytes ? `${(doc.size_bytes / 1024).toFixed(1)} KB` : '0 KB'} • {new Date(doc.created_at).toLocaleDateString()}
+                                {doc.size_bytes ? `${(doc.size_bytes / 1024).toFixed(1)} KB` : '0 KB'} • {formatDate(doc.created_at)}
                               </p>
                             </div>
                           </a>

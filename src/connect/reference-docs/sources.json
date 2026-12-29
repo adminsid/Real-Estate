@@ -1,0 +1,23 @@
+[
+  {
+    "id": "agency-sales",
+    "sha256": "a08e19edaf62f927b0d1dd0d0893dd031b0d754f6d719f4fc9cc4a6587ff809a",
+    "bytes": 158091,
+    "retrieved": "2026-12-03",
+    "source": "https://dos.ny.gov/system/files/documents/2023/09/dos-1736-f-disclosure-form-for-buyer-and-seller_09.2021.pdf"
+  },
+  {
+    "id": "agency-rental",
+    "sha256": "31f19aeb396aafc3d168b3ac6f13858ed04c8b7bd65b86f259a9a00ac006c302",
+    "bytes": 847079,
+    "retrieved": "2026-12-03",
+    "source": "https://dos.ny.gov/system/files/documents/2024/06/dos-1735-f-disclosure-form-for-landlord-and-tenant_06.2024.pdf"
+  },
+  {
+    "id": "fair-housing",
+    "sha256": "ff3d7ecb3dc04f8e3564367178ff383c2d806f6e8a0da9645865a2860353be99",
+    "bytes": 140895,
+    "retrieved": "2026-12-03",
+    "source": "https://dos.ny.gov/system/files/documents/2026/03/dos-2156-nys-housing-and-anti-discrimination-disclosure-form_11.2025.pdf"
+  }
+]

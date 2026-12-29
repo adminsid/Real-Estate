@@ -8,6 +8,7 @@ const problem = (error: string, status = 400) => reply({ error }, status)
 const manager = (actor: Actor) => ['admin', 'broker'].includes(actor.role)
 const statuses = ['scheduled', 'completed', 'canceled', 'no_show']
 const roles = ['buyer', 'renter', 'outside_agent']
+export const NEW_INQUIRY_FILTER = "COALESCE(c.qualification_status,'unqualified')='unqualified' AND c.lifecycle_stage='inquiry' AND COALESCE(c.is_archived,0)=0"
 const clean = (value: unknown) => typeof value === 'string' ? value.trim() : ''
 const phoneKey = (value: string) => { const digits = value.replace(/\D/g, ''); return digits.length === 11 && digits.startsWith('1') ? digits.slice(1) : digits }
 
@@ -17,9 +18,35 @@ export async function handleListingInquiries(request: Request, db: D1Database, a
   const path = url.pathname
   const scope = manager(actor) ? '' : ' AND c.assigned_to = ?'
   const scopeArgs = manager(actor) ? [] : [actor.userId]
+  if (path === '/api/inquiry-showings' && request.method === 'GET') {
+    const conditions = ['s.tenant_id = ?', 'c.is_active = 1']
+    const args: (string | number)[] = [actor.tenantId]
+    const view = url.searchParams.get('view') || 'scheduled'
+    if (view !== 'all') {
+      if (!statuses.includes(view)) return problem('Invalid showing view')
+      conditions.push('s.status = ?'); args.push(view)
+    }
+    for (const [param,column] of [['contactId','i.contact_id'],['listingId','i.listing_id']] as const) {
+      const value=url.searchParams.get(param)
+      if(value){conditions.push(`${column} = ?`);args.push(value)}
+    }
+    const q=clean(url.searchParams.get('q'))
+    if(q){conditions.push("(c.first_name || ' ' || c.last_name LIKE ? OR i.listing_address LIKE ?)");args.push(`%${q}%`,`%${q}%`)}
+    const page=Math.max(1,Math.min(100000,parseInt(url.searchParams.get('page')||'1',10)||1))
+    const from=`FROM showings s JOIN listing_inquiries i ON i.id=s.inquiry_id AND i.tenant_id=s.tenant_id
+      JOIN contacts c ON c.id=i.contact_id AND c.tenant_id=i.tenant_id WHERE ${conditions.join(' AND ')}${scope}`
+    const [rows,count]=await Promise.all([
+      db.prepare(`SELECT s.*,i.contact_id,i.attendee_role,c.first_name,c.last_name,c.phone,c.email,
+        COALESCE(NULLIF(i.listing_address,''),s.listing_address) AS listing_address ${from}
+        ORDER BY s.shown_at ${view==='scheduled'?'ASC':'DESC'},s.id LIMIT 25 OFFSET ?`).bind(...args,...scopeArgs,(page-1)*25).all(),
+      db.prepare(`SELECT COUNT(*) AS total ${from}`).bind(...args,...scopeArgs).first<{total:number}>(),
+    ])
+    return reply({showings:rows.results,total:count?.total||0})
+  }
   if (path === '/api/listing-inquiries' && request.method === 'GET') {
     const conditions = ['i.tenant_id = ?', 'c.is_active = 1', 'i.is_archived = ?']
     const args: (string | number)[] = [actor.tenantId, url.searchParams.get('archived') === '1' ? 1 : 0]
+    if (url.searchParams.get('qualification') === 'unqualified') conditions.push(NEW_INQUIRY_FILTER)
     for (const [param, column] of [['listingId', 'i.listing_id'], ['contactId', 'i.contact_id']] as const) {
       const value = url.searchParams.get(param)
       if (value) { conditions.push(`${column} = ?`); args.push(value) }

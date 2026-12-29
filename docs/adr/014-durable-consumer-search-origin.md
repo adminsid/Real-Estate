@@ -13,3 +13,5 @@ Same-host path routing was considered because it can consolidate the experience 
 Consumer conversations are private account views of canonical CRM Contacts and Listing Inquiries; professionals work in the existing Workspace with scoped access. Preserve the active identity authority and existing professional/mail domains. Add private communications capabilities behind the gateway rather than making every internal service a new public identity or hostname. The proposed consumer account host is `my.primeamericany.com`; account linking and communications implementation remain separate work.
 
 See the [full domain and communications map](../public-domain-and-communications-map.md) for verified observations, assumptions, phased rollout and remaining prerequisites.
+
+December 2, 2026: [ADR 026](026-connect-as-account-layer-around-search.md) establishes Connect around shared native Search and supersedes the separate consumer account-host proposal at the experience-design level. Public hostname selection, canonical URL migration, DNS, and production routing remain undecided and unchanged by that direction.

@@ -1,3 +1,4 @@
+import { useWorkspaceDateTime } from '@/hooks/useWorkspaceDateTime'
 import {
   MLS_REQUIREMENTS,
   mlsPhotoDeadline,
@@ -18,8 +19,9 @@ export function MlsRequirementsPanel({
   busy: boolean
   onOpen: (task: ProjectTask) => void
   onAdd: () => void
-  onSettings: () => void
+  onSettings?: () => void
 }) {
+  const { formatDateTime } = useWorkspaceDateTime()
   const missing = MLS_REQUIREMENTS.some(
     (rule) =>
       !project.tasks.some((task) => task.presetKey === `mls:v1:${rule.id}`),
@@ -37,7 +39,7 @@ export function MlsRequirementsPanel({
     if (id === 'photo') {
       const timestamp = mlsPhotoDeadline(project.workflow.mlsEnteredAt || '')
       return timestamp
-        ? `Due ${new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', dateStyle: 'medium', timeStyle: 'short' }).format(new Date(timestamp))} · New York time`
+        ? `Due ${formatDateTime(timestamp, 'America/New_York')} · New York time`
         : 'Within 24 hours of MLS entry · record entry time in settings'
     }
     if (id === 'original-date')
@@ -50,9 +52,11 @@ export function MlsRequirementsPanel({
     <section className="ops-panel ops-mls">
       <div className="ops-section-heading">
         <h2>MLS requirements</h2>
-        <button onClick={onSettings} disabled={busy}>
-          Listing dates
-        </button>
+        {onSettings && (
+          <button onClick={onSettings} disabled={busy}>
+            Listing dates
+          </button>
+        )}
       </div>
       <div className="ops-mls-rules">
         {MLS_REQUIREMENTS.map((rule) => {

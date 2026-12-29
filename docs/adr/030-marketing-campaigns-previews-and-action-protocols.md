@@ -1,0 +1,29 @@
+# 030 · Reusable marketing campaigns, channel previews, and external action protocols
+
+Accepted product direction December 28, 2026; Phase 1 implemented locally pending production migration and deployment.
+
+Prime America needs one reusable system that eliminates hours of manual copy-paste outreach while covering all brokerage promotion, marketing, and advertising workflows—listing launches, price changes, open houses, co-broke blasts, sphere touchpoints, neighborhood farming, social campaigns, and paid-ad preparation—without paying per-contact SaaS fees, deploying separate Docker marketing suites, or duplicating CRM records.
+
+Workspace models reusable **Campaign Packs** using the same `Content Original` → `Destination Version` → explicit snapshot discipline established for Inventory in [ADR 023](023-inventory-collaboration-and-content-versions.md) and owned tour media in [ADR 025](025-inventory-owned-media-and-connected-property-websites.md). A Campaign Pack may bind to any canonical Workspace subject (a Listing, Open House, Property Tour, Brand Hub Asset, or standalone marketing topic), hold multiple human-authored or agent-pasted message variants, attach master media references, and define channel-specific presentation overrides (`sms`, `whatsapp`, `email`, `social`, `ads`, `connect_feed`, `mail`).
+
+Outbound delivery uses a uniform **Channel Binding** seam. Phase 1 executes channels in **device-handoff mode** (`sms:`, `https://wa.me/`, `mailto:`, `tel:`, and native Web Share / Apple Shortcut handoff) driven by a resumable, server-tracked **Outreach Run** built over existing frozen directory selections ([ADR 029](029-workspace-contacts.md)) and CRM Marketing Audiences ([ADR 006](006-person-evidence-documents-events-and-consent.md)). Later phases may enable wholesale server **transport mode** (such as Amazon SES for bulk email, Telnyx A2P 10DLC for consented SMS, or official Meta WhatsApp Cloud API where permitted) behind the exact same Campaign Packs, preflight checks, and consent gates without rewriting templates or workflows.
+
+External creative, advertising, and AI tools (such as **Canva**, **ChatGPT**, **Claude**, **Gemini**, **Meta/Google Ads Manager**, and **TransactionDesk**) integrate through declarative **Action Protocols** stored in D1 with brokerage defaults and personal preferences, mirroring the scoping model of Workspace Bookmarks. Prime America does **not** use Cloudflare Workers AI or brokerage-paid LLM inference for outreach drafting; agents use their own free browser LLMs via Action Protocols. Prompts dispatched to external consumer LLMs must never include private client PII (names, phone numbers, emails, or personal notes); they pass only listing/brand context and safe template placeholders (`{{first_name}}`).
+
+Every channel provides a live **Channel Preview & Media Preflight** view before launching a run or publishing a creative pack. A server-side link inspector validates Open Graph metadata (`og:title`, `og:description`, `og:image`, `og:video`), image dimensions, MIME types, byte sizes, SMS GSM-7 vs. UCS-2 segment counts, MMS/WhatsApp/email media ceilings, and current publication authority for Prime America domains (`forsale.tours`, `forrent.tours`, `openhouse.primeamericarealestate.com`) so unpublished, expired, or visually broken links are caught before reaching recipients.
+
+Outreach Runs store opaque record references (`card_id` / `contact_id` and revision) rather than copying contact books, recheck live tenant/assignment/restriction/archive/trash state immediately before each launch, honor per-channel restrictions (`call`, `sms`, `email`, `mail`, and independent `whatsapp`), enforce recent-contact cooldowns and visible pacing guardrails, and keep `launched_at` strictly distinct from operator-confirmed `sent_at` ([ADR 029](029-workspace-contacts.md)). Runs created from an agent's `private` book remain strictly private to that user even from management; brokerage and prospect runs remain brokerage-owned and auditable on agent departure.
+
+## Considered alternatives
+
+- **Self-hosted open-source marketing suites (Mautic, Listmonk + n8n/Activepieces + Chatwoot, Dittofeed):** Rejected for Phase 1 because they require separate VPS/Docker infrastructure, introduce a second contact database that risks split-brain opt-outs and private-card leakage, and add operational overhead before validating the daily agent workflow. They remain optional downstream transports if high-volume unattended automation later outgrows direct wholesale APIs.
+- **Unofficial WhatsApp Web / Baileys / Android SIM blasters:** Rejected because Meta permanently bans phone numbers running automated unofficial WhatsApp clients and U.S. mobile carriers filter or suspend consumer SIM lines blasting 500–1,000 texts/day.
+- **Built-in Workers AI copy generation:** Rejected by user decision; agents already use free browser LLMs, and declarative Action Protocols eliminate ongoing AI inference costs while giving each agent tool choice.
+
+## Consequences
+
+- Agents keep using their existing phone, email client, WhatsApp, Canva, and preferred free browser LLM while cutting manual outreach from hours of copy-paste to a tracked, pre-previewed queue.
+- Device handoff removes manual friction and enforces cooldowns/opt-outs, but does **not** bypass carrier consumer-SIM limits, Meta's U.S. WhatsApp marketing restrictions, or TCPA consent laws; high-volume automated SMS/email still requires registered business transports (Phase 3).
+- Previews for external third-party URLs depend on SSRF-hardened server fetches and short-TTL caching; internal Prime America links must continue publishing compliant 1200×630 JPEG derivatives under 300 KB.
+
+See [the Phase 1 schema, protocol, preview, and UI plan](../marketing-outreach-protocol-plan.md) for the exact D1 migration, protocol spec, preflight thresholds, UI flows, and acceptance criteria.

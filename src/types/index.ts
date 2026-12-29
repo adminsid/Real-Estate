@@ -1,5 +1,6 @@
 // ─── User & Auth ───────────────────────────────────────────────────────────
 export interface User {
+  directoryEnabled?: boolean
   id: string
   email: string
   name: string
@@ -22,6 +23,8 @@ export { ROLE_HIERARCHY, roleAtLeast, assertRole } from './roles'
 
 
 export interface WorkspaceBranding {
+  dateFormat?: import('@/utils/workspace-date-time').WorkspaceDateFormat
+  timeFormat?: import('@/utils/workspace-date-time').WorkspaceTimeFormat
   companyName: string
   companyAddress?: string
   companyTelephone?: string
@@ -66,6 +69,7 @@ export interface AppModule {
 }
 
 export type AppCategory =
+  | 'clients'
   | 'transactions'
   | 'inventory'
   | 'marketing'
