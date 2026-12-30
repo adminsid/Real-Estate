@@ -1,0 +1,3 @@
+# ADR 020: Separate Deal Contacts from Prospecting Queues
+
+CRM keeps one canonical Person and uses deal origin and transaction-party relationships to populate Deal Contacts, independently of contact lifecycle and qualification. Leads and Inbox exclude deal-created or deal-linked contacts so transaction administration does not inflate prospecting queues; Active Clients and Past Clients remain relationship views and may overlap Deal Contacts. Linking a party does not imply representation. Existing records are classified at read time to preserve their history, follow-ups, and original attribution instead of rewriting uncertain legacy client relationships.

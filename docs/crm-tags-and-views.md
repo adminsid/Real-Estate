@@ -1,0 +1,11 @@
+# CRM tags and saved views
+
+Use **Tags** beside Filters to find tags and match any, all, or untagged contacts within the selected contact view. Search contacts also matches tag names. Leads and Deal Contacts retain their existing boundaries. The optional **Show tags in table** checkbox lives in Filters; the default table stays unchanged. Tag counts reflect accessible, active contacts across CRM views, including archived contacts. Result totals, Today counters, pagination, and filtered CSV exports use the selected tag filters.
+
+Select contacts to add or remove tags in bulk. Existing tags are preserved when adding. Contact forms and the Tags section in the contact drawer/profile use suggestions and accept new names with Enter or Add tag. Each contact supports 30 tags, each up to 60 characters; existing legacy data is preserved. Changing other contact fields does not resubmit an untouched tag snapshot, and edited tags use conflict checks so stale forms cannot overwrite concurrent changes.
+
+Brokers and admins can open **Contact tools → Manage tags** to rename, merge, archive, or restore tags. Archive hides suggestions without removing assignments. A merged tag updates saved filters, with duplicate selected tags collapsed. Tags belong to the brokerage tenant; suggestions and counts are restricted to the user's contact access. Assistants operate on their principal's contacts and tag changes are audited transactionally.
+
+Use **Views → Save current view** to persist the relationship view, search, filters, tag matching, and optional column preference. **Manage my views** renames or deletes personal views. Views are stored under the signed-in user's identity, available on other devices, and grant no additional access. Up to 30 named views may be saved per user. Tags on inquiry contacts are available from the linked contact profile, using the same tag records.
+
+Apply `worker/db/migrations/069_crm_tags_and_saved_views.sql` before deploying the CRM worker and Workspace frontend. The migration leaves contact JSON untouched, indexes valid array entries, and installs transactional triggers for future contact inserts, tag updates, and deletes. Invalid legacy JSON remains untouched and is reported by pre-deployment inventory checks. Deploy the private CRM worker first, then the gateway/frontend; no Inventory service changes are required.

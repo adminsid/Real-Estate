@@ -13,6 +13,8 @@
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from 'vitest'
 import handler from '../index'
 import { signJWT } from '../lib/crypto'
+import { getListingStreet, formatListingStatus } from '../../src/domain/listingDisplay'
+import { matchListingStatus } from '../../src/pages/inventory/MLS'
 
 const TEST_JWT_SECRET = 'test-jwt-secret-min-32-bytes-long-for-hs256!!!'
 const TEST_INTERNAL_SECRET = 'test-internal-secret-value-do-not-share'
@@ -31,7 +33,7 @@ function makeEnv(overrides: Record<string, any> = {}) {
     DB: {
       prepare: (query: string) => ({
         bind: (...params: any[]) => ({
-          first: async () => null,
+          first: async () => query === 'SELECT role FROM users WHERE id=? AND tenant_id=? AND is_active=1' && params[0] === 'u1' && params[1] === 't1' ? {role:'admin'} : null,
           all: async () => ({ results: [] }),
           run: async () => ({}),
         }),
@@ -76,6 +78,68 @@ describe('Listings proxy — /api/listings', () => {
 
   afterEach(() => {
     globalThis.fetch = originalFetch
+  })
+
+  it('streams an Inventory photo archive back to Workspace', async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue(new Response('zip bytes', {
+      headers: { 'Content-Type': 'application/zip', 'Content-Disposition': 'attachment; filename="listing-photos.zip"' },
+    }))
+    const cookie = await createSessionCookie('u1', 't1', 'admin')
+    const path = '/api/listings/listing-1/photos/download'
+    const response = await handler.fetch(new Request('https://workspace.primeamericany.com' + path, {
+      method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'all' }),
+    }), makeEnv(), makeCtx())
+    expect(vi.mocked(globalThis.fetch).mock.calls[0][0]).toBe(INVENTORY_ORIGIN + path)
+    expect(response.headers.get('Content-Disposition')).toBe('attachment; filename="listing-photos.zip"')
+    expect(response.headers.get('Cache-Control')).toContain('no-store')
+    expect(await response.text()).toBe('zip bytes')
+  })
+
+  it.each([201, 400])('preserves manual listing creation payloads and upstream %s responses', async (status) => {
+    const payload = { name: '999 Unlisted Road', propertyType: 'Residential', data: { fullAddress: '999 Unlisted Road' } }
+    const result = status === 201
+      ? { id: 'manual-listing', ...payload }
+      : { error: 'Invalid project payload', issues: [{ path: 'data.listPrice', message: 'Number must be greater than 0' }] }
+    const upstream = vi.fn().mockResolvedValue(Response.json(result, { status }))
+    globalThis.fetch = upstream
+    const cookie = await createSessionCookie('u1', 't1', 'admin')
+    const response = await handler.fetch(new Request('https://workspace.primeamericany.com/api/listings', {
+      method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+    }), makeEnv(), makeCtx())
+    expect(response.status).toBe(status)
+    expect(await response.json()).toEqual(result)
+    expect(upstream).toHaveBeenCalledTimes(1)
+    expect(await new Response(upstream.mock.calls[0][1].body).json()).toEqual(payload)
+  })
+
+  it.each(['draft', 'pending_review', 'approved'])('keeps Active Inventory records in the Workspace Active view with %s approval', async (approvalStatus) => {
+    globalThis.fetch = vi.fn().mockResolvedValue(Response.json({
+      listings: [{
+        id: 'l-active', name: 'Active Inventory Listing', status: 'active',
+        listingStatus: 'active', approvalStatus, data: { listingStatus: 'Active' },
+      }],
+    }))
+
+    const cookie = await createSessionCookie('u1', 't1', 'admin')
+    const response = await handler.fetch(new Request('https://workspace.primeamericany.com/api/listings', {
+      headers: { Cookie: cookie },
+    }), makeEnv(), makeCtx())
+    expect(response.status).toBe(200)
+    const { listings } = await response.json() as any
+    expect(listings[0].approval_status).toBe(approvalStatus)
+    expect(listings.filter((listing: any) => matchListingStatus(listing, 'active')).map((listing: any) => listing.id)).toEqual(['l-active'])
+    expect(listings.filter((listing: any) => matchListingStatus(listing, 'draft'))).toEqual([])
+  })
+
+  it('preserves server directory pagination metadata',async()=>{
+    const upstream=vi.fn().mockResolvedValue(Response.json({listings:[{id:'l1',name:'Verified listing',status:'active',data:{}}],total:43,page:2,limit:20}));globalThis.fetch=upstream
+    const cookie=await createSessionCookie('u1','t1','admin')
+    const response=await handler.fetch(new Request('https://workspace.primeamericany.com/api/listings?directory=1&page=2&limit=20',{headers:{Cookie:cookie}}),makeEnv(),makeCtx())
+    const body=await response.json()
+    expect(body).toMatchObject({total:43,page:2,limit:20})
+    expect(body.listings[0]).not.toHaveProperty('raw')
+    expect(new URL(String(upstream.mock.calls[0][0])).searchParams.get('directory')).toBe('1')
   })
 
   it('targets the configured canonical Inventory origin', async () => {
@@ -241,19 +305,53 @@ describe('Listings proxy — /api/listings', () => {
     const expectedNormalized = {
       id: 'l1',
       address: 'Test Listing',
+      unitNumber: null,
       city: 'NY',
       state: '',
       zip: null,
       price: 999000,
-      status: 'active',
+      status: '',
       type: '',
       propertyType: '',
       bedrooms: 3,
-      bathrooms: 0,
-      sqft: 0,
+      bathrooms: null,
+      sqft: null,
       description: '',
       heroMediaUrl: null,
+      listingAgentEmail: null,
+      listingAgentName: null,
+      listingAgentPhone: null,
+      listingAgentBrokerage: null,
+      lotSize: null,
+      yearBuilt: null,
+      propertySubtype: '',
+      mlsNumber: '',
+      neighborhood: '',
+      county: '',
+      mlsAreaMajor: '',
+      mlsAreaMinor: '',
+      schoolDistrict: '',
+      elementarySchool: '',
+      middleOrJuniorSchool: '',
+      highSchool: '',
+      latitude: null,
+      longitude: null,
+      onMarketDate: null,
       media: [],
+      approval_status: null,
+      publication_status: null,
+      assigned_to: null,
+      isArchived: false,
+      createdAt: null,
+      updatedAt: null,
+      documents: [],
+      virtualTourUrl: null,
+      presentation: expect.objectContaining({ primaryFacts:[{id:'price',label:'Asking Price',value:'$999,000'},{id:'beds',label:'Bedrooms',value:'3'}] }),
+      createdBy: null,
+      editUrl: 'https://inventory.primeamericarealestate.com/listings/l1',
+      readOnlyUrl: null,
+      editToken: null,
+      inviteOnlyToken: null,
     }
     const fetchSpy = vi.fn().mockResolvedValue(
       new Response(JSON.stringify(upstreamPayload), {
@@ -312,7 +410,7 @@ describe('Listings proxy — /api/listings', () => {
     expect(res.status).toBe(200)
     const body = await res.json()
     expect(body.id).toBe('l1')
-    expect(body.address).toBe('123 Main St, Brooklyn, NY')
+    expect(body.address).toBe('123 Main St')
     expect(body.price).toBe(850000)
     expect(body.city).toBe('Brooklyn')
     expect(body.state).toBe('NY')
@@ -324,7 +422,7 @@ describe('Listings proxy — /api/listings', () => {
     expect(body.heroMediaUrl).toBe('/media/hero.jpg')
   })
 
-  it('returns "Address unavailable" when listing lacks name and street data', async () => {
+  it('keeps the address empty when source address data is missing', async () => {
     const upstreamPayload = {
       listings: [{ id: 'l2', data: {} }],
     }
@@ -343,7 +441,7 @@ describe('Listings proxy — /api/listings', () => {
 
     const res = await handler.fetch(request, makeEnv(), makeCtx())
     const body = await res.json()
-    expect(body.listings[0].address).toBe('Address unavailable')
+    expect(body.listings[0].address).toBe('')
     expect(body.listings[0].price).toBeNull()
   })
 
@@ -372,16 +470,36 @@ describe('Listings proxy — /api/listings', () => {
     const bodyText = await res.text()
     expect(bodyText).not.toContain(TEST_INTERNAL_SECRET)
   })
+  it('forwards the authenticated member email for Inventory ownership checks instead of browser-supplied identity',async()=>{
+    const db={prepare:(sql:string)=>({bind:()=>({first:async()=>sql.includes('SELECT role FROM users')?{role:'salesperson'}:sql.includes('SELECT professional_license_id,email')?{professional_license_id:'license-current',email:'selected@verified.test'}:null,all:async()=>({results:[]})})})}
+    const spy=vi.fn(async()=>Response.json({id:'l1',name:'Listing',data:{}}));globalThis.fetch=spy
+    const cookie=await createSessionCookie('u1','t1','salesperson')
+    const response=await handler.fetch(new Request('https://workspace.primeamericany.com/api/listings/l1',{method:'PUT',headers:{Cookie:cookie,'Content-Type':'application/json','X-User-Email':'attacker@elsewhere.test'},body:'{}'}),makeEnv({DB:db}),makeCtx())
+    expect(response.status).toBe(200)
+    const headers=spy.mock.calls[0][1].headers
+    expect(headers['X-User-Email']).toBe('selected@verified.test')
+    expect(headers['X-User-License-Id']).toBe('license-current')
+    expect(headers['X-User-Id']).toBe('u1')
+  })
+
 })
 
 describe('Public Listing DTO security', () => {
   const originalFetch = globalThis.fetch
-  afterEach(() => { globalThis.fetch = originalFetch })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    globalThis.fetch = originalFetch
+  })
 
   const ALLOWED_PUBLIC_KEYS = [
-    'id', 'address', 'city', 'state', 'zip', 'price', 'status',
+    'id', 'address', 'unitNumber', 'city', 'state', 'zip', 'price', 'status',
     'type', 'propertyType', 'bedrooms', 'bathrooms', 'sqft',
-    'description', 'heroMediaUrl', 'media',
+    'description', 'heroMediaUrl', 'media', 'presentation', 'virtualTourUrl',
+    'listingAgentEmail', 'listingAgentName', 'listingAgentPhone', 'listingAgentBrokerage',
+    'lotSize', 'yearBuilt', 'propertySubtype', 'mlsNumber', 'neighborhood',
+    'county', 'mlsAreaMajor', 'mlsAreaMinor', 'schoolDistrict',
+    'elementarySchool', 'middleOrJuniorSchool', 'highSchool',
+    'latitude', 'longitude', 'onMarketDate',
   ]
 
   function makeUpstreamListing(overrides: Record<string, any> = {}) {
@@ -408,17 +526,51 @@ describe('Public Listing DTO security', () => {
   }
 
   function makePublicEnv() {
-    return makeEnv()
+    const env=makeEnv()
+    const prepare=env.DB.prepare
+    env.DB.prepare=(sql:string)=>sql.includes('FROM tenants')?{bind:()=>({first:async()=>({id:'t1'})})}:prepare(sql)
+    return env
   }
+
+  it.each([
+    ['/api/public/listings', false],
+    ['/api/public/listings/l1', false],
+    ['/api/public/listings/l1?inviteToken=token-123', true],
+  ])('preserves the unit number through %s into the preview heading', async (path, invited) => {
+    const upstream = makeUpstreamListing({ data: { unitNumber: '4B', city: 'Brooklyn', stateOrProvince: 'NY' } })
+    globalThis.fetch = vi.fn(async () => Response.json(invited ? upstream : { listings: [upstream] }))
+    const response = await handler.fetch(new Request(`https://workspace.primeamericany.com${path}`), makePublicEnv(), makeCtx())
+    const body = await response.json()
+    const listing = Array.isArray(body.data) ? body.data[0] : body.data
+    expect(listing.unitNumber).toBe('4B')
+    expect(getListingStreet(listing)).toBe('123 Main St #4B')
+    expect(listing).not.toHaveProperty('raw')
+  })
+
+  it.each(['under_contract', 'pending', 'sold', 'rented'])('opens a still-published %s listing by ID', async (status) => {
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
+      const target = new URL(String(input))
+      const listings = target.searchParams.get('status') === 'all' ? [makeUpstreamListing({ status })] : []
+      return Response.json({ listings })
+    })
+    globalThis.fetch = fetchSpy
+    const response = await handler.fetch(new Request('https://workspace.primeamericany.com/api/public/listings/l1'), makePublicEnv(), makeCtx())
+    expect(response.status).toBe(200)
+    const body = await response.json()
+    expect(body.data.status).toBe(status)
+    expect(formatListingStatus(body.data.status)).toBe(status === 'under_contract' ? 'Under Contract' : status[0].toUpperCase() + status.slice(1))
+    expect(new URL(String(fetchSpy.mock.calls[0][0])).pathname).toBe('/api/external/listings')
+  })
 
   it('public list response never contains raw', async () => {
     const upstream = [makeUpstreamListing()]
-    globalThis.fetch = vi.fn().mockResolvedValue(
+    const fetchSpy = vi.fn().mockResolvedValue(
       new Response(JSON.stringify({ listings: upstream }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
       })
     )
+    globalThis.fetch = fetchSpy
 
     const res = await handler.fetch(
       new Request('https://workspace.primeamericany.com/api/public/listings'),
@@ -432,6 +584,16 @@ describe('Public Listing DTO security', () => {
       expect(item).not.toHaveProperty('raw')
       expect(item).not.toHaveProperty('secretToken')
     }
+    expect(fetchSpy.mock.calls[0]?.[0]).toBe(`${INVENTORY_ORIGIN}/api/external/listings?tenant_id=t1`)
+  })
+
+  it('scopes public browsing by hostname before the upstream limit',async()=>{
+    const spy=vi.fn().mockResolvedValue(Response.json({listings:[]}));globalThis.fetch=spy
+    const response=await handler.fetch(new Request('https://workspace.primeamericany.com/api/public/listings?limit=6'),makePublicEnv(),makeCtx())
+    expect(response.status).toBe(200)
+    const upstream=new URL(String(spy.mock.calls[0][0]))
+    expect(upstream.searchParams.get('tenant_id')).toBe('t1')
+    expect(upstream.searchParams.get('limit')).toBe('6')
   })
 
   it('public detail response never contains raw', async () => {
@@ -490,6 +652,158 @@ describe('Public Listing DTO security', () => {
     const item = body.data
     const actualKeys = Object.keys(item).sort()
     expect(actualKeys).toEqual(ALLOWED_PUBLIC_KEYS.sort())
+  })
+
+  it('preserves safe location, area, and education fields needed by lead views', async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      Response.json(makeUpstreamListing({
+        data: {
+          listPrice: 850000,
+          city: 'Queens',
+          stateOrProvince: 'NY',
+          postalCode: '11377',
+          latitude: 40.743,
+          longitude: -73.902,
+          county: 'Queens',
+          mlsAreaMajor: 'Woodside',
+          mlsAreaMinor: 'Queens 02',
+          schoolDistrict: 'District 30',
+          elementarySchool: 'PS 11',
+          middleOrJuniorSchool: 'IS 125',
+          highSchool: 'William Cullen Bryant High School',
+        },
+      }))
+    )
+
+    const res = await handler.fetch(
+      new Request('https://workspace.primeamericany.com/api/public/listings/l1'),
+      makePublicEnv(),
+      makeCtx(),
+    )
+    const body = await res.json()
+
+    expect(body.data).toMatchObject({
+      latitude: 40.743,
+      longitude: -73.902,
+      county: 'Queens',
+      mlsAreaMajor: 'Woodside',
+      mlsAreaMinor: 'Queens 02',
+      schoolDistrict: 'District 30',
+      elementarySchool: 'PS 11',
+      middleOrJuniorSchool: 'IS 125',
+      highSchool: 'William Cullen Bryant High School',
+    })
+  })
+
+  it('does not expose saved map settings for an unavailable public listing',async()=>{
+    globalThis.fetch=vi.fn().mockResolvedValue(Response.json({listings:[]}))
+    const response=await handler.fetch(new Request('https://workspace.primeamericany.com/api/public/listings/private-id/map-settings'),makePublicEnv(),makeCtx())
+    expect(response.status).toBe(404)
+  })
+
+  it('treats an empty saved amenity category list as show all for an available listing', async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue(Response.json({ listings:[makeUpstreamListing()] }))
+    const env = makePublicEnv()
+    env.DB = {
+      prepare: () => ({
+        bind: () => ({
+          first: async () => ({ lat: 40.743, lng: -73.902, categories: '[]' }),
+        }),
+      }),
+    } as any
+
+    const res = await handler.fetch(
+      new Request('https://workspace.primeamericany.com/api/public/listings/l1/map-settings'),
+      env,
+      makeCtx(),
+    )
+    expect(await res.json()).toMatchObject({ success: true, data: { categories: null } })
+  })
+
+  it('loads public amenities through a server-side GET request and reports provider availability', async () => {
+    const fetchSpy = vi.fn().mockResolvedValue(Response.json({
+      elements: [{ type: 'node', id: 1, lat: 40.744, lon: -73.901, tags: { amenity: 'school', name: 'PS 11' } }],
+    }))
+    globalThis.fetch = fetchSpy
+
+    const res = await handler.fetch(
+      new Request('https://workspace.primeamericany.com/api/public/amenities?lat=40.743&lng=-73.902&radius=1000'),
+      makePublicEnv(),
+      makeCtx(),
+    )
+    const body = await res.json()
+
+    expect(body).toMatchObject({ available: true, elements: [{ id: 1 }] })
+    expect(fetchSpy.mock.calls[0][0]).toContain('https://overpass-api.de/api/interpreter?data=')
+    expect(fetchSpy.mock.calls[0][1]).not.toHaveProperty('method', 'POST')
+  })
+
+  it('uses the request execution context when caching successful amenity responses', async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue(Response.json({
+      elements: [{ type: 'node', id: 1, lat: 40.744, lon: -73.901, tags: { amenity: 'school', name: 'PS 11' } }],
+    }))
+    const cachePut = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('caches', {
+      default: {
+        match: vi.fn().mockResolvedValue(undefined),
+        put: cachePut,
+      },
+    })
+    const waitUntil = vi.fn()
+    const ctx = { waitUntil, passThroughOnException: vi.fn() } as unknown as ExecutionContext
+
+    const res = await handler.fetch(
+      new Request('https://workspace.primeamericany.com/api/public/amenities?lat=40.743&lng=-73.902&radius=1000'),
+      makePublicEnv(),
+      ctx,
+    )
+
+    expect(res.status).toBe(200)
+    expect(cachePut).toHaveBeenCalledOnce()
+    expect(waitUntil).toHaveBeenCalledOnce()
+  })
+
+  it('falls back to the official NYC Facilities Database when Overpass is unavailable', async () => {
+    const fetchSpy = vi.fn().mockImplementation(async (input: RequestInfo | URL) => {
+      const requestUrl = String(input)
+      if (requestUrl.startsWith('https://data.cityofnewyork.us/resource/ji82-xba5.json')) {
+        return Response.json([{
+          uid: 'school-1',
+          facname: 'PS 11 Kathryn Phelan',
+          facdomain: 'EDUCATION, CHILD WELFARE, AND YOUTH',
+          facgroup: 'EDUCATION',
+          facsubgrp: 'PUBLIC K-12 SCHOOLS',
+          factype: 'ELEMENTARY SCHOOL - PUBLIC',
+          latitude: '40.744',
+          longitude: '-73.901',
+        }])
+      }
+      return new Response('Unavailable', { status: 503 })
+    })
+    globalThis.fetch = fetchSpy
+
+    const res = await handler.fetch(
+      new Request('https://workspace.primeamericany.com/api/public/amenities?lat=40.743&lng=-73.902&radius=1000'),
+      makePublicEnv(),
+      makeCtx(),
+    )
+    const body = await res.json()
+
+    expect(body).toMatchObject({
+      available: true,
+      elements: [{
+        type: 'nyc_facility',
+        id: 'school-1',
+        lat: 40.744,
+        lon: -73.901,
+        tags: {
+          name: 'PS 11 Kathryn Phelan',
+          amenity: 'school',
+          facility_type: 'ELEMENTARY SCHOOL - PUBLIC',
+        },
+      }],
+    })
+    expect(fetchSpy).toHaveBeenCalledTimes(3)
   })
 
   it('scrubs media metadata to safe fields only', async () => {
@@ -588,16 +902,65 @@ describe('Public Listing DTO security', () => {
     )
     const body = await res.json()
     const item = body.data[0]
-    expect(item.address).toBe('Address unavailable')
+    expect(item.address).toBe('')
     expect(item.price).toBeNull()
     expect(item.city).toBe('')
     expect(item.state).toBe('')
     expect(item.zip).toBeNull()
-    expect(item.bedrooms).toBe(0)
-    expect(item.bathrooms).toBe(0)
-    expect(item.sqft).toBe(0)
+    expect(item.bedrooms).toBeNull()
+    expect(item.bathrooms).toBeNull()
+    expect(item.sqft).toBeNull()
     expect(item.description).toBe('')
     expect(item.heroMediaUrl).toBeNull()
     expect(item.media).toEqual([])
   })
+
+  it('opens an invite-only listing through its share token', async () => {
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
+      const target = String(input)
+      if (target.includes('/api/shared/invite/l-invite/token-123')) {
+        return Response.json(makeUpstreamListing({ id: 'l-invite' }))
+      }
+      return Response.json({ listings: [] })
+    })
+    globalThis.fetch = fetchSpy
+
+    const res = await handler.fetch(
+      new Request('https://workspace.primeamericany.com/api/public/listings/l-invite?inviteToken=token-123'),
+      makePublicEnv(),
+      makeCtx()
+    )
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toMatchObject({ success: true, data: { id: 'l-invite' } })
+    expect(fetchSpy).toHaveBeenCalledWith(
+      `${INVENTORY_ORIGIN}/api/shared/invite/l-invite/token-123`,
+      expect.anything(),
+    )
+  })
+  it.each(['application/pdf', 'image/png'])('keeps a plan-only %s listing out of the photo hero', async type => {
+    globalThis.fetch = vi.fn().mockResolvedValue(Response.json({ listings: [makeUpstreamListing({
+      heroMediaUrl: '', media: [{ id: 'plan', mediaUrl: '/api/media/l1/plan', type, role: 'floorplan' }],
+    })] }))
+    const response = await handler.fetch(new Request('https://workspace.primeamericany.com/api/public/listings'), makePublicEnv(), makeCtx())
+    const listing = (await response.json()).data[0]
+    expect(listing.heroMediaUrl).toBeNull()
+    expect(listing.media[0]).toMatchObject({ type, role: 'floorplan' })
+  })
+  it('refreshes every source-owned field group from the complete record, preserving media order and safe extra facts', async () => {
+    let version=1
+    globalThis.fetch=vi.fn(async()=>Response.json({listings:[makeUpstreamListing({
+      name:'Updated address '+version,propertyType:'Residential Condo',
+      data:{fullAddress:'Updated address '+version,listPrice:version*100000,bedroomsTotal:version,bathroomsFull:version,heatingTypes:'System '+version,schoolDistrict:'District '+version,latitude:0,longitude:-73,virtualTourUrl:'https://tour.test/'+version},
+      media:[{id:'m'+version,mediaUrl:'/photo'+version+'.jpg',sortOrder:version,mediaType:'image/jpeg'}],
+      propertyDetails:[{title:'Complete property facts',facts:[{id:'poolYN',label:'Pool',value:version===1?'Yes':'No'}]}],
+    })]}))
+    const read=async()=>{const response=await handler.fetch(new Request('https://workspace.primeamericany.com/api/public/listings'),makePublicEnv(),makeCtx());expect(response.headers.get('Cache-Control')).toBe('no-store');return (await response.json()).data[0]}
+    const first=await read();version=2;const latest=await read()
+    expect(latest).toMatchObject({address:'Updated address 2',price:200000,bedrooms:2,bathrooms:2,schoolDistrict:'District 2',latitude:0,virtualTourUrl:'https://tour.test/2',media:[{id:'m2',mediaUrl:'/photo2.jpg',orderIndex:2}],propertyDetails:[{facts:[{id:'poolYN',value:'No'}]}]})
+    expect(latest.presentation.sections.flatMap((section:any)=>section.facts)).toContainEqual({id:'heating',label:'Heating',value:'System 2'})
+    expect(first.propertyDetails[0].facts[0].value).toBe('Yes')
+    expect(latest).not.toHaveProperty('raw')
+  })
+
 })

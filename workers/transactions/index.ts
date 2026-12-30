@@ -1,10 +1,28 @@
-import { D1Database } from '@cloudflare/workers-types'
+import {dealAccess,dealRouteId,dealTeamRoutes} from './deal-team'
+import {printableOutline} from '../../src/domain/outline-print'
+import {agentListingIds as accessibleListingIds} from './record-access'
+import { dealContactRoutes } from './deal-contacts'
+import { agentSuggestions } from './agent-suggestions'
+import { financialRoutes, reopenFinancials } from './financials'
+import { outlinePosting } from './outline-posting'
+import { creationId, dealDuplicateFilter, dealDuplicates, duplicateResponse, validCreationRequestId } from '../../worker/lib/duplicate-records'
+import { workflowPhases } from '../../src/domain/workflow-template'
+import { transactionResults, resultsCsv } from './results'
+import { isDateOnly } from '../../src/domain/reporting-period'
+import { D1Database, D1PreparedStatement } from '@cloudflare/workers-types'
 import { validateStageTransition } from '../../worker/lib/stageGate'
+import { commissionPosting } from './commission-posting'
+import {
+  canTransitionTransaction,
+  normalizeTransactionStatus,
+  transactionStageIndex,
+} from '../../src/domain/transaction-status'
 
 
 export interface Env {
   DB: D1Database
   INVENTORY_WORKER_URL: string
+  CW_WRITE_PAUSED?: string
   INTERNAL_API_SECRET?: string
   OUTCOMES_ROOM: DurableObjectNamespace
 }
@@ -30,6 +48,20 @@ function ok(data: any) {
   return json({ success: true, data })
 }
 
+function inventoryRequestHeaders(
+  env: Env,
+  context: { userId: string; tenantId: string; role: string },
+): Record<string, string> {
+  return {
+    Accept: 'application/json',
+    ...(env.INTERNAL_API_SECRET && { Authorization: `Bearer ${env.INTERNAL_API_SECRET}` }),
+    'X-User-Id': context.userId,
+    'X-Tenant-Id': context.tenantId,
+    'X-User-Role': context.role,
+  }
+}
+
+
 function newId(): string {
   return crypto.randomUUID()
 }
@@ -49,216 +81,6 @@ async function createNotification(db: D1Database, tenantId: string, message: str
     .prepare('INSERT INTO notifications (id, tenant_id, message) VALUES (?, ?, ?)')
     .bind(id, tenantId, message)
     .run()
-}
-
-function normalizeText(value: unknown): string | null {
-  if (typeof value !== 'string') return null
-  const trimmed = value.trim()
-  return trimmed.length > 0 ? trimmed : null
-}
-
-function splitName(fullName: unknown): { first: string; last: string } | null {
-  const normalized = normalizeText(fullName)
-  if (!normalized) return null
-  const parts = normalized.split(/\s+/)
-  const first = parts.shift() || ''
-  const last = parts.join(' ') || '-'
-  if (!first) return null
-  return { first, last }
-}
-
-async function upsertContactFromOutline(
-  db: D1Database,
-  tenantId: string,
-  userId: string,
-  payload: {
-    name: unknown
-    email?: unknown
-    phone?: unknown
-    address?: unknown
-    type: string
-    note: string
-  }
-): Promise<string | undefined> {
-  const person = splitName(payload.name)
-  if (!person) return undefined
-
-  const email = normalizeText(payload.email)
-  const phone = normalizeText(payload.phone)
-  const address = normalizeText(payload.address)
-
-  let existing: { id: string } | null = null
-  if (email) {
-    existing = await db
-      .prepare('SELECT id FROM contacts WHERE tenant_id = ? AND lower(email) = lower(?) LIMIT 1')
-      .bind(tenantId, email)
-      .first<{ id: string }>()
-  }
-
-  if (!existing) {
-    existing = await db
-      .prepare('SELECT id FROM contacts WHERE tenant_id = ? AND lower(first_name) = lower(?) AND lower(last_name) = lower(?) LIMIT 1')
-      .bind(tenantId, person.first, person.last)
-      .first<{ id: string }>()
-  }
-
-  if (existing?.id) {
-    await db
-      .prepare(`
-        UPDATE contacts
-        SET assigned_to = ?,
-            first_name = ?,
-            last_name = ?,
-            email = COALESCE(?, email),
-            phone = COALESCE(?, phone),
-            address = COALESCE(?, address),
-            type = ?,
-            status = 'active',
-            source = 'deal_outline',
-            notes = ?,
-            updated_at = datetime('now')
-        WHERE id = ? AND tenant_id = ?
-      `)
-      .bind(userId, person.first, person.last, email, phone, address, payload.type, payload.note, existing.id, tenantId)
-      .run()
-    return existing.id
-  }
-
-  const generatedId = newId()
-  await db
-    .prepare(`
-      INSERT INTO contacts (id, tenant_id, assigned_to, first_name, last_name, email, phone, type, status, source, notes, address, tags)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', 'deal_outline', ?, ?, ?)
-    `)
-    .bind(generatedId, tenantId, userId, person.first, person.last, email, phone, payload.type, payload.note, address, JSON.stringify(['deal_outline']))
-    .run()
-  return generatedId
-}
-
-async function upsertNetworkConnectionFromOutline(
-  db: D1Database,
-  tenantId: string,
-  userId: string,
-  payload: {
-    name: unknown
-    title?: unknown
-    company?: unknown
-    email?: unknown
-    phone?: unknown
-    type: string
-    note: string
-  }
-) {
-  const name = normalizeText(payload.name)
-  if (!name) return
-
-  const email = normalizeText(payload.email)
-  const phone = normalizeText(payload.phone)
-  const title = normalizeText(payload.title)
-  const company = normalizeText(payload.company)
-
-  let existing: { id: string } | null = null
-  if (email) {
-    existing = await db
-      .prepare('SELECT id FROM network_connections WHERE tenant_id = ? AND lower(email) = lower(?) LIMIT 1')
-      .bind(tenantId, email)
-      .first<{ id: string }>()
-  }
-
-  if (!existing) {
-    existing = await db
-      .prepare('SELECT id FROM network_connections WHERE tenant_id = ? AND lower(name) = lower(?) LIMIT 1')
-      .bind(tenantId, name)
-      .first<{ id: string }>()
-  }
-
-  if (existing?.id) {
-    await db
-      .prepare(`
-        UPDATE network_connections
-        SET title = COALESCE(?, title),
-            company = COALESCE(?, company),
-            email = COALESCE(?, email),
-            phone = COALESCE(?, phone),
-            type = ?,
-            notes = ?
-        WHERE id = ? AND tenant_id = ?
-      `)
-      .bind(title, company, email, phone, payload.type, payload.note, existing.id, tenantId)
-      .run()
-    return
-  }
-
-  await db
-    .prepare(`
-      INSERT INTO network_connections (id, tenant_id, created_by, name, title, company, email, phone, type, notes)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `)
-    .bind(newId(), tenantId, userId, name, title, company, email, phone, payload.type, payload.note)
-    .run()
-}
-
-async function syncOutlineToCrmAndNetwork(
-  db: D1Database,
-  tenantId: string,
-  userId: string,
-  transactionId: string,
-  transactionName: string,
-  outline: Record<string, unknown>
-) {
-  const note = `Synced from deal outline: ${transactionName}`
-
-  const buyerId = await upsertContactFromOutline(db, tenantId, userId, {
-    name: outline.buyerName,
-    email: outline.buyerEmail,
-    phone: outline.buyerPhone,
-    address: outline.buyerAddress,
-    type: 'buyer',
-    note,
-  })
-
-  const sellerId = await upsertContactFromOutline(db, tenantId, userId, {
-    name: outline.sellerName,
-    email: outline.sellerEmail,
-    phone: outline.sellerPhone,
-    address: outline.sellerAddress,
-    type: 'seller',
-    note,
-  })
-
-  if (buyerId) {
-    await db.prepare('DELETE FROM transaction_parties WHERE transaction_id = ? AND role = ?').bind(transactionId, 'buyer').run()
-    await db.prepare('INSERT INTO transaction_parties (id, transaction_id, tenant_id, contact_id, role, is_primary) VALUES (?, ?, ?, ?, ?, 1)')
-      .bind(crypto.randomUUID(), transactionId, tenantId, buyerId, 'buyer')
-      .run()
-  }
-
-  if (sellerId) {
-    await db.prepare('DELETE FROM transaction_parties WHERE transaction_id = ? AND role = ?').bind(transactionId, 'seller').run()
-    await db.prepare('INSERT INTO transaction_parties (id, transaction_id, tenant_id, contact_id, role, is_primary) VALUES (?, ?, ?, ?, ?, 1)')
-      .bind(crypto.randomUUID(), transactionId, tenantId, sellerId, 'seller')
-      .run()
-  }
-
-  await upsertNetworkConnectionFromOutline(db, tenantId, userId, {
-    name: outline.buyerAttorneyName,
-    title: 'Attorney',
-    company: null,
-    email: outline.buyerAttorneyEmail,
-    phone: outline.buyerAttorneyPhone,
-    type: 'attorney',
-    note,
-  })
-
-  await upsertNetworkConnectionFromOutline(db, tenantId, userId, {
-    name: outline.sellerAttorneyName,
-    title: 'Attorney',
-    company: null,
-    email: outline.sellerAttorneyEmail,
-    phone: outline.sellerAttorneyPhone,
-    type: 'attorney',
-    note,
-  })
 }
 
 // Ensure context headers exist
@@ -303,6 +125,7 @@ export default {
       const url = new URL(request.url)
       const path = url.pathname
       const method = request.method
+      if (env.CW_WRITE_PAUSED === 'true' && !['GET','HEAD'].includes(method)) return err('Transaction updates are briefly paused for maintenance. Your changes have not been saved; retry shortly.',503)
       const { userId, tenantId, role, isAssistant, principalId, assignmentId, canAccessTransactions, canAccessContacts } = getCtx(request)
 
       // Assistant scope checks
@@ -315,16 +138,26 @@ export default {
       // For assistant, use principalId for data ownership; for others, use userId
       const effectiveUserId = isAssistant ? principalId : userId
 
+      if (path === '/api/transactions/agent-suggestions' && method === 'GET') {
+        return new Response(JSON.stringify({success:true,data:await agentSuggestions(env.DB, {tenantId,userId,effectiveUserId:effectiveUserId || '',role,isAssistant,canAccessContacts:canAccessContacts && request.headers.get('X-Internal-Can-Network') === '1'}, url.searchParams.get('q') || '')}), {headers:{...CORS_HEADERS,'Content-Type':'application/json','Cache-Control':'no-store'}})
+      }
+
+      const actor={tenantId,userId,effectiveUserId,role,isAssistant}
+      const dealId=dealRouteId(path)
+      const access=dealId?await dealAccess(env.DB,actor,dealId,async listingId=>{try{return (await accessibleListingIds(env,{userId,tenantId,role},effectiveUserId||userId)).has(listingId)}catch{throw new Error('Inventory ownership unavailable')}}):null
+      if(dealId&&!access)return err('Transaction not found',404)
+      if(access){const teamResponse=await dealTeamRoutes(request,env.DB,actor,access);if(teamResponse)return teamResponse}
+
+      const financialResponse = await financialRoutes(request, env.DB, { tenantId, userId, role, effectiveUserId, isAssistant })
+      if (financialResponse) return financialResponse
+
       // Proxy listings from Inventory app
       if (path === '/api/transactions/listings' && method === 'GET') {
         const fetchUrl = new URL(`${env.INVENTORY_WORKER_URL}/api/projects`)
         fetchUrl.search = url.search
-        const res = await fetch(fetchUrl.toString(), {
-          headers: {
-            'Accept': 'application/json',
-            ...(env.INTERNAL_API_SECRET && { 'Authorization': `Bearer ${env.INTERNAL_API_SECRET}` })
-          }
-        })
+      const res = await fetch(fetchUrl.toString(), {
+        headers: inventoryRequestHeaders(env, { userId, tenantId, role }),
+      })
         const data = await res.json()
         return ok(data)
       }
@@ -382,79 +215,22 @@ export default {
       }
 
       // List transactions
-      if (path === '/api/transactions' && method === 'GET') {
+      if ((path === '/api/transactions' || path === '/api/transactions/results') && method === 'GET') {
         const assignedToFilter = url.searchParams.get('assigned_to') || ''
         const listingIdFilter = url.searchParams.get('inventory_listing_id') || ''
-        const user = await env.DB
-          .prepare('SELECT email FROM users WHERE id = ?')
-          .bind(userId)
-          .first<{ email: string }>()
-        const userEmail = user?.email?.toLowerCase() || ''
-
         const agentListingIds = new Set<string>()
 
-        // Auto-sync listings from inventory
+        // Read Inventory ownership only for result visibility; never mutate on GET.
         try {
-          const fetchUrl = new URL(`${env.INVENTORY_WORKER_URL}/api/projects`)
-          const res = await fetch(fetchUrl.toString(), {
-            headers: {
-              'Accept': 'application/json',
-              ...(env.INTERNAL_API_SECRET && { 'Authorization': `Bearer ${env.INTERNAL_API_SECRET}` })
-            }
-          })
-          if (res.ok) {
-            const data: any = await res.json()
-            const listings = data.listings || data.projects || data.entries || []
-
-            // Build the set of listings where current user is listing or co-listing agent
-            listings.forEach((l: any) => {
-              const listEmail = (l.listAgentEmail || '').toLowerCase()
-              const coListEmail = (l.coListAgentEmail || '').toLowerCase()
-              if (userEmail && (listEmail === userEmail || coListEmail === userEmail)) {
-                if (l.id) agentListingIds.add(l.id)
-              }
-            })
-
-            if (listings.length > 0) {
-              const existingListings = await env.DB.prepare('SELECT inventory_listing_id FROM transactions WHERE tenant_id = ? AND is_active = 1 AND inventory_listing_id IS NOT NULL').bind(tenantId).all()
-              const existingIds = new Set(existingListings.results.map((r: any) => r.inventory_listing_id))
-
-              // Only auto-sync new listings that belong to this agent
-              const newTransactions = listings.filter((l: any) => l.id && agentListingIds.has(l.id) && !existingIds.has(l.id))
-              if (newTransactions.length > 0) {
-                const stmt = env.DB.prepare(`
-                  INSERT INTO transactions (id, tenant_id, assigned_to, inventory_listing_id, name, type, status, price, commission_amount, target_close_date)
-                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                `)
-
-                // Batch insert in chunks of 50 to avoid D1 limits
-                for (let i = 0; i < newTransactions.length; i += 50) {
-                  const chunk = newTransactions.slice(i, i + 50)
-                  const batch = chunk.map((l: any) => {
-                    let dealStatus = 'active'
-                    if (l.status === 'draft') dealStatus = 'lead'
-                    if (l.status === 'pending' || l.status === 'under_contract') dealStatus = 'under_contract'
-                    if (l.status === 'closed' || l.status === 'sold') dealStatus = 'closed'
-
-                    return stmt.bind(
-                      newId(), tenantId, userId, l.id,
-                      l.name || 'Untitled Listing',
-                      l.propertyType?.toLowerCase().includes('lease') ? 'lease' : 'sale',
-                      dealStatus,
-                      l.price || null, null, null
-                    )
-                  })
-                  await env.DB.batch(batch)
-                }
-              }
-            }
-          }
+          for(const id of await accessibleListingIds(env,{userId,tenantId,role},effectiveUserId))agentListingIds.add(id)
         } catch (e) {
-          console.error('Auto-sync failed', e)
+          console.error('Inventory ownership lookup failed', e)
+          if (!['admin','broker'].includes(role)) return err('Inventory ownership is unavailable; results cannot be completed. Retry when the source recovers.',503)
         }
 
         let query = `
             SELECT t.*,
+              (SELECT calculation_json FROM deal_financial_versions f WHERE f.tenant_id=t.tenant_id AND f.transaction_id=t.id AND f.version=t.financials_version) AS financial_calculation_json,
               (SELECT COUNT(*) FROM transaction_parties tp WHERE tp.transaction_id = t.id) as party_count
             FROM transactions t
             WHERE t.tenant_id = ? AND t.is_active = 1
@@ -495,94 +271,135 @@ export default {
           return false
         })
 
+        for (const t of filteredResults) {
+          const row = t as Record<string, any>
+          if (row.financial_calculation_json) {
+            const c = JSON.parse(row.financial_calculation_json)
+            row.my_compensation = c.agents?.find((a: { agentId: string }) => a.agentId === userId)?.agentCents ?? null
+            if (row.my_compensation !== null) row.my_compensation /= 100
+            if (['admin','broker'].includes(role)) {
+              row.agent_compensation = c.agents?.every((a: { agentCents: number | null }) => a.agentCents !== null) ? c.agents.reduce((sum: number, a: { agentCents: number }) => sum + a.agentCents, 0) / 100 : null
+              row.company_retention = c.companyCents === null ? null : c.companyCents / 100
+            }
+          }
+          delete row.financial_calculation_json
+        }
+
+        if (path === '/api/transactions/results') {
+          try {
+            const report = transactionResults(filteredResults as any[], url.searchParams)
+            if (url.searchParams.get('format') === 'csv') return new Response(resultsCsv(report), {
+              headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="closed-results.csv"', 'Cache-Control': 'no-store' },
+            })
+            return ok(report)
+          } catch { return err('Invalid reporting period', 400) }
+        }
         return ok(filteredResults)
       }
 
-      // Bulk import transactions
+      // Import guards run inside the batch, including repeated rows in the same file.
       if (path === '/api/transactions/import' && method === 'POST') {
-        const { transactions } = await request.json<{ transactions: any[] }>()
-        if (!transactions || !Array.isArray(transactions)) {
-          return err('Missing or invalid transactions array', 400)
+        const { transactions, allow_duplicate } = await request.json<{ transactions: any[]; allow_duplicate?: boolean }>()
+        if (!Array.isArray(transactions)) return err('Missing or invalid transactions array',400)
+        if (transactions.length > 500) return err('Import at most 500 deals at a time',400)
+        const statements: D1PreparedStatement[] = []
+        for (const t of transactions) {
+          if (!t || typeof t !== 'object' || (typeof t.name !== 'string' && !t.inventory_listing_id)) return err('Each deal needs a name or listing reference',400)
+          const input = {...t,name:t.name || 'Imported Deal'}
+          const filter = dealDuplicateFilter(tenantId,effectiveUserId || userId,role,input)
+          statements.push(env.DB.prepare(`INSERT INTO transactions(id,tenant_id,assigned_to,inventory_listing_id,name,type,status,price,commission_amount,target_close_date)
+            SELECT ?,?,?,?,?,?,?,?,?,? WHERE ?=1 OR NOT EXISTS(SELECT 1 FROM transactions t WHERE ${filter.sql})`)
+            .bind(newId(),tenantId,effectiveUserId || userId,t.inventory_listing_id || null,input.name,t.type || 'sale',
+              normalizeTransactionStatus(t.status || 'lead') || 'lead',t.price ? parseFloat(t.price) : null,
+              t.commission_amount ? parseFloat(t.commission_amount) : null,t.target_close_date || null,
+              allow_duplicate === true ? 1 : 0,...filter.params))
         }
-
-        const stmt = env.DB.prepare(`
-          INSERT INTO transactions (id, tenant_id, assigned_to, inventory_listing_id, name, type, status, price, commission_amount, target_close_date)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `)
-
-        const batch = transactions.map((t: any) => {
-          return stmt.bind(
-            newId(),
-            tenantId,
-            userId,
-            t.inventory_listing_id || null,
-            t.name || 'Imported Deal',
-            t.type || 'sale',
-            t.status || 'lead',
-            t.price ? parseFloat(t.price) : null,
-            t.commission_amount ? parseFloat(t.commission_amount) : null,
-            t.target_close_date || null
-          )
-        })
-
-        if (batch.length > 0) {
-          await env.DB.batch(batch)
-        }
-
-        await createNotification(
-          env.DB,
-          tenantId,
-          `Successfully imported ${batch.length} deals into the workspace`
-        )
-
-        return ok({ success: true, count: batch.length })
+        const results = statements.length ? await env.DB.batch(statements) : []
+        const count = results.reduce((sum,result)=>sum + Number(result.meta.changes || 0),0)
+        if (count) await createNotification(env.DB,tenantId,`Successfully imported ${count} deals into the workspace`)
+        return ok({success:true,count,skipped:transactions.length-count})
       }
 
       // Create transaction
       if (path === '/api/transactions' && method === 'POST') {
         const body: any = await request.json()
-        const id = newId()
+        for(const key of ['price','commission_amount','commission_rate']){
+          const value=body[key]
+          if(value===undefined||value===null||value==='')continue
+          if(!['number','string'].includes(typeof value)||!Number.isFinite(Number(value))||Number(value)<0||(key==='commission_rate'&&Number(value)>100))return err('Enter a valid '+key.replace(/_/g,' '),400)
+          body[key]=Number(value)
+        }
+        const initialStatus = normalizeTransactionStatus(body.status || 'lead')
+        if (!initialStatus) return err('Unknown transaction status.', 400)
+        if (!validCreationRequestId(body.creation_request_id)) return err('Invalid creation request ID',400)
+        const ownerId = isAssistant ? effectiveUserId : (body.assignedTo || effectiveUserId || userId)
+        if(ownerId!==effectiveUserId){
+          if(!['admin','broker'].includes(role))return err('Only management can create a Deal on behalf of another agent',403)
+          if(typeof ownerId!=='string' || !await env.DB.prepare("SELECT id FROM users WHERE id=? AND tenant_id=? AND is_active=1 AND role IN ('admin','broker','salesperson')").bind(ownerId,tenantId).first())return err('Choose an active responsible agent',400)
+        }
+        const id = await creationId('deal',tenantId,ownerId,body.creation_request_id)
+        const replay = await env.DB.prepare('SELECT id FROM transactions WHERE id=? AND tenant_id=? AND assigned_to=?').bind(id,tenantId,ownerId).first()
+        if (replay) return ok({ id, reused: true })
+        const filter = dealDuplicateFilter(tenantId,ownerId,role,{...body,name:body.name || 'Untitled Deal'})
+        if (body.allow_duplicate !== true) {
+          const matches = await dealDuplicates(env.DB,filter)
+          if (matches.length) return duplicateResponse(matches,'deal')
+        }
         const createdByAssistant = isAssistant ? 1 : 0
-        await env.DB
-          .prepare(`
-            INSERT INTO transactions (id, tenant_id, assigned_to, inventory_listing_id, name, type, status, price, commission_amount, target_close_date, created_by_assistant, assistant_assignment_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        const creationStatement = env.DB.prepare(`
+            INSERT INTO transactions (
+              id, tenant_id, assigned_to, inventory_listing_id, name, type, status,
+              price, commission_amount, commission_rate, target_close_date,
+              commission_split_buyer_percent, commission_split_co_broker_percent, commission_split_referral_percent,
+              listed_date, expire_date, offer_date, offer_accepted_date, pending_date,
+              home_inspection_date, possession_date, escrow_date, inspection_deadline, appraisal_date, closing_date,
+              created_by_assistant, assistant_assignment_id
+            )
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+            WHERE ?=1 OR NOT EXISTS(SELECT 1 FROM transactions t WHERE ${filter.sql})
+            ON CONFLICT(id) DO NOTHING
           `)
           .bind(
-            id, tenantId, effectiveUserId, body.inventory_listing_id || null,
-            body.name, body.type || 'sale', body.status || 'lead',
-            body.price || null, body.commission_amount || null, body.target_close_date || null,
-            createdByAssistant, isAssistant ? assignmentId : null
+            id, tenantId, ownerId, body.inventory_listing_id || null,
+            body.name || 'Untitled Deal', body.type || 'sale', initialStatus,
+            body.price || null, body.commission_amount || null, body.commission_rate || null, body.target_close_date || null,
+            body.commission_split_buyer_percent || null, body.commission_split_co_broker_percent || null, body.commission_split_referral_percent || null,
+            body.listed_date || null, body.expire_date || null, body.offer_date || null, body.offer_accepted_date || null, body.pending_date || null,
+            body.home_inspection_date || null, body.possession_date || null, body.escrow_date || null, body.inspection_deadline || null, body.appraisal_date || null, body.closing_date || null,
+            createdByAssistant, isAssistant ? (assignmentId || null) : null,
+            body.allow_duplicate === true ? 1 : 0, ...filter.params
           )
-          .run()
+        const writes: D1PreparedStatement[] = [creationStatement]
 
         // If parties are provided
         if (body.parties && Array.isArray(body.parties) && body.parties.length > 0) {
           const stmt = env.DB.prepare(`
-            INSERT INTO transaction_parties (id, transaction_id, tenant_id, contact_id, role, is_primary)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT OR IGNORE INTO transaction_parties (id, transaction_id, tenant_id, contact_id, role, is_primary)
+            SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS(SELECT 1 FROM transactions WHERE id=? AND tenant_id=?)
           `)
-          const batch = body.parties.map((p: any) =>
-            stmt.bind(newId(), id, tenantId, p.contact_id, p.role, p.is_primary ? 1 : 0)
-          )
-          await env.DB.batch(batch)
+          writes.push(...body.parties.map((p: any, index: number) =>
+            stmt.bind(`${id}:party:${index}`, id, tenantId, p.contact_id || p.contactId || null, p.role || 'other', p.is_primary ? 1 : 0,id,tenantId)
+          ))
         }
 
         // Audit log for delegated creation
         if (isAssistant) {
-          const outcomeId = newId()
-          await env.DB.prepare(`
-            INSERT INTO transaction_outcomes (id, transaction_id, tenant_id, user_id, message, is_broker_advice, acted_as_assistant_for, assistant_assignment_id, created_at)
-            VALUES (?, ?, ?, ?, ?, 0, ?, ?, datetime('now'))
-          `).bind(outcomeId, id, tenantId, userId, `[Delegated Create] Deal created by assistant`, effectiveUserId, assignmentId).run()
+          const outcomeId = `${id}:created-audit`
+          writes.push(env.DB.prepare(`
+            INSERT OR IGNORE INTO transaction_outcomes (id, transaction_id, tenant_id, user_id, message, is_broker_advice, acted_as_assistant_for, assistant_assignment_id, created_at)
+            SELECT ?, ?, ?, ?, ?, 0, ?, ?, datetime('now') WHERE EXISTS(SELECT 1 FROM transactions WHERE id=? AND tenant_id=?)
+          `).bind(outcomeId, id, tenantId, userId, `[Delegated Create] Deal created by assistant`, effectiveUserId, assignmentId,id,tenantId))
         }
 
-        // Trigger notification
-        await createNotification(
-          env.DB,
-          tenantId,
-          `New deal "${body.name}" (${body.status || 'lead'}) has been created`
-        )
+        writes.push(env.DB.prepare(`INSERT OR IGNORE INTO notifications(id,tenant_id,message)
+          SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM transactions WHERE id=? AND tenant_id=?)`)
+          .bind(`${id}:created-notification`,tenantId,`New deal "${body.name}" (${initialStatus}) has been created`,id,tenantId))
+        const result = await env.DB.batch(writes)
+        if (result[0].meta.changes === 0) {
+          const replay = await env.DB.prepare('SELECT id FROM transactions WHERE id=? AND tenant_id=? AND assigned_to=?').bind(id,tenantId,ownerId).first()
+          if (replay) return ok({ id, reused: true })
+          return duplicateResponse(await dealDuplicates(env.DB,filter),'deal')
+        }
 
         return ok({ id })
       }
@@ -603,20 +420,16 @@ export default {
           `
         const statsParams: Array<string> = [tenantId]
 
-        if (assignedToFilter) {
-          if (!['admin', 'broker'].includes(role) && assignedToFilter !== effectiveUserId) {
-            return err('Forbidden assigned_to filter', 403)
-          }
-          statsQuery += ' AND (assigned_to = ? OR id IN (SELECT transaction_id FROM transaction_team WHERE user_id = ?))'
-          statsParams.push(assignedToFilter, assignedToFilter)
-        } else if (!['admin', 'broker'].includes(role)) {
-          statsQuery += ' AND (assigned_to = ? OR id IN (SELECT transaction_id FROM transaction_team WHERE user_id = ?))'
-          statsParams.push(effectiveUserId, effectiveUserId)
-        }
-        // Assistant: always filter to principal's transactions
-        if (isAssistant) {
-          statsQuery += ' AND assigned_to = ?'
-          statsParams.push(effectiveUserId)
+        if(assignedToFilter){
+          if(!['admin','broker'].includes(role)&&assignedToFilter!==effectiveUserId)return err('Forbidden assigned_to filter',403)
+          statsQuery+=' AND assigned_to=?';statsParams.push(assignedToFilter)
+        }else if(isAssistant){
+          statsQuery+=' AND assigned_to=?';statsParams.push(effectiveUserId)
+        }else if(!['admin','broker'].includes(role)){
+          let listingIds:Set<string>
+          try{listingIds=await accessibleListingIds(env,{userId,tenantId,role},effectiveUserId||userId)}catch{return err('Inventory ownership is unavailable; stats cannot be completed. Retry when the source recovers.',503)}
+          statsQuery+=' AND (assigned_to=? OR id IN (SELECT transaction_id FROM transaction_team WHERE tenant_id=? AND user_id=?) OR inventory_listing_id IN (SELECT value FROM json_each(?)))'
+          statsParams.push(effectiveUserId,tenantId,effectiveUserId,JSON.stringify([...listingIds]))
         }
 
         const stats = await env.DB
@@ -626,6 +439,11 @@ export default {
         return ok(stats || { total: 0, lead: 0, under_contract: 0, closed: 0, active: 0 })
       }
 
+      const contactResponse = await dealContactRoutes(request,env.DB,{tenantId,userId,effectiveUserId:effectiveUserId || userId,role,isAssistant,
+        canReadContacts:canAccessContacts && request.headers.get('X-Internal-CRM-Read')==='1',
+        canWriteContacts:canAccessContacts && request.headers.get('X-Internal-CRM-Write')==='1'})
+      if(contactResponse)return contactResponse
+
       // Get transaction details (with parties, tasks, and external listing info)
       const txMatch = path.match(/^\/api\/transactions\/([^/]+)$/)
       if (txMatch && method === 'GET') {
@@ -634,15 +452,10 @@ export default {
         const tx = await env.DB.prepare('SELECT * FROM transactions WHERE id = ? AND tenant_id = ? AND is_active = 1').bind(txId, tenantId).first()
         if (!tx) return err('Not found', 404)
 
-        // Assistant ownership check
-        if (isAssistant && tx.assigned_to !== effectiveUserId) {
-          return err('Not found', 404)
-        }
-
         const parties = await env.DB.prepare(`
-          SELECT tp.*, c.first_name, c.last_name, c.email, c.phone
+          SELECT tp.*, c.first_name, c.last_name, c.legal_name, c.email, c.phone, c.address, c.assigned_to AS contact_owner
           FROM transaction_parties tp
-          JOIN contacts c ON c.id = tp.contact_id
+          JOIN contacts c ON c.id = tp.contact_id AND c.tenant_id = tp.tenant_id
           WHERE tp.transaction_id = ?
         `).bind(txId).all()
 
@@ -652,8 +465,8 @@ export default {
           SELECT tt.*, u.name, u.email, u.license_number
           FROM transaction_team tt
           JOIN users u ON u.id = tt.user_id
-          WHERE tt.transaction_id = ?
-        `).bind(txId).all()
+          WHERE tt.transaction_id = ? AND tt.tenant_id=? AND u.tenant_id=tt.tenant_id
+        `).bind(txId,tenantId).all()
 
         const mappedTeam = (team.results || []).map((t: any) => {
           const parts = (t.name || '').trim().split(/\s+/)
@@ -665,12 +478,9 @@ export default {
         let listing = null
         if (tx.inventory_listing_id) {
           try {
-            const res = await fetch(`${env.INVENTORY_WORKER_URL}/api/projects/${tx.inventory_listing_id}`, {
-              headers: {
-                'Accept': 'application/json',
-                ...(env.INTERNAL_API_SECRET && { 'Authorization': `Bearer ${env.INTERNAL_API_SECRET}` })
-              }
-            })
+        const res = await fetch(`${env.INVENTORY_WORKER_URL}/api/projects/${tx.inventory_listing_id}`, {
+          headers: inventoryRequestHeaders(env, { userId, tenantId, role }),
+        })
             if (res.ok) {
               const listingData: any = await res.json()
               listing = listingData.project || listingData
@@ -703,7 +513,15 @@ export default {
 
         return ok({
           transaction: tx,
-          parties: parties.results,
+          team_permissions:{manage:access?.canManageTeam===true && (!tx.is_locked||['admin','broker'].includes(role))},
+          contact_permissions: {manage:request.headers.get('X-Internal-CRM-Read')==='1' && canAccessContacts &&
+            (!tx.is_locked || ['admin','broker'].includes(role)) &&
+            (['admin','broker'].includes(role) || tx.assigned_to===effectiveUserId || (!isAssistant && team.results.some((member:any)=>member.user_id===userId)))},
+          parties: parties.results.map(({ legal_name, ...party }: any) => {
+            const can_view_crm = request.headers.get('X-Internal-CRM-Read') === '1' && canAccessContacts &&
+              (['admin', 'broker'].includes(role) || party.contact_owner === effectiveUserId)
+            return { ...party, can_view_crm, ...(can_view_crm ? { legal_name } : {}) }
+          }),
           tasks: tasks.results,
           team: mappedTeam,
           listing,
@@ -724,7 +542,9 @@ export default {
           try { outline = JSON.parse(tx.parties_involved) } catch { outline = {} }
         }
 
-        const fmt = (val: any) => (val !== undefined && val !== null && String(val).trim() !== '' ? String(val) : '—')
+        outline=printableOutline(outline,{buyer:url.searchParams.get('include_buyer_contacts')==='1',seller:url.searchParams.get('include_seller_contacts')==='1'})
+        const escapeHTML=(value:string)=>value.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!))
+        const fmt = (val: any) => (val !== undefined && val !== null && String(val).trim() !== '' ? escapeHTML(String(val)) : '—')
         const fmtPrice = (val: any) => {
           const n = Number(val)
           return !isNaN(n) && n > 0 ? `$${n.toLocaleString()}` : '—'
@@ -734,7 +554,7 @@ export default {
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <title>Deal Outline - ${tx.name || 'Summary'}</title>
+  <title>Deal Outline - ${fmt(tx.name || 'Summary')}</title>
   <style>
     body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #1e293b; background: #fff; margin: 0; padding: 24px; font-size: 12px; line-height: 1.4; }
     .header { border-bottom: 2px solid #0f172a; padding-bottom: 12px; margin-bottom: 20px; display: flex; justify-content: space-between; align-items: flex-end; }
@@ -759,8 +579,8 @@ export default {
       <p class="subtitle">Prime America Real Estate Workspace • Prepared on ${new Date().toLocaleDateString()}</p>
     </div>
     <div style="text-align: right;">
-      <span class="badge">${tx.status || 'Active'}</span>
-      <span class="badge" style="background:#e0f2fe; color:#0369a1; margin-left:4px;">${tx.type || 'Sale'}</span>
+      <span class="badge">${fmt(tx.status || 'Active')}</span>
+      <span class="badge" style="background:#e0f2fe; color:#0369a1; margin-left:4px;">${fmt(tx.type || 'Sale')}</span>
     </div>
   </div>
 
@@ -768,8 +588,8 @@ export default {
     <div class="card-title">Property & Transaction Overview</div>
     <div class="grid-3">
       <div class="field"><div class="label">Property Name / Address</div><div class="value">${fmt(tx.name)}</div></div>
-      <div class="field"><div class="label">Target Price</div><div class="value">${fmtPrice(tx.price)}</div></div>
-      <div class="field"><div class="label">Commission Amount / Rate</div><div class="value">${tx.commission_amount ? fmtPrice(tx.commission_amount) : tx.commission_rate ? `${tx.commission_rate}%` : '—'}</div></div>
+      <div class="field"><div class="label">${fmt(tx.financial_price_label || "Target")} Price</div><div class="value">${fmtPrice(tx.price)}</div></div>
+      <div class="field"><div class="label">Commission Amount / Rate</div><div class="value">${tx.commission_amount ? fmtPrice(tx.commission_amount) : tx.commission_rate ? `${fmt(tx.commission_rate)}%` : '—'}</div></div>
     </div>
     <div class="grid-3">
       <div class="field"><div class="label">Tax Block / Lot</div><div class="value">${fmt(outline.taxBlock)} / ${fmt(outline.taxLot)}</div></div>
@@ -782,17 +602,17 @@ export default {
     <div class="card">
       <div class="card-title">Buyers & Sellers</div>
       <div class="field"><div class="label">Buyer(s)</div><div class="value">${fmt(outline.buyerName || (Array.isArray(outline.buyers) ? outline.buyers.map((b:any)=>b.name).join(', ') : ''))}</div></div>
-      <div class="field"><div class="label">Buyer Email / Phone</div><div class="value">${fmt(outline.buyerEmail)} ${outline.buyerPhone ? `• ${outline.buyerPhone}` : ''}</div></div>
+      ${url.searchParams.get('include_buyer_contacts')==='1'?`<div class="field"><div class="label">Buyer Email / Phone</div><div class="value">${fmt(outline.buyerEmail)} ${outline.buyerPhone ? `• ${fmt(outline.buyerPhone)}` : ''}</div></div>`:''}
       <div style="margin-top: 10px;" className="field"><div class="label">Seller(s)</div><div class="value">${fmt(outline.sellerName || (Array.isArray(outline.sellers) ? outline.sellers.map((s:any)=>s.name).join(', ') : ''))}</div></div>
-      <div class="field"><div class="label">Seller Email / Phone</div><div class="value">${fmt(outline.sellerEmail)} ${outline.sellerPhone ? `• ${outline.sellerPhone}` : ''}</div></div>
+      ${url.searchParams.get('include_seller_contacts')==='1'?`<div class="field"><div class="label">Seller Email / Phone</div><div class="value">${fmt(outline.sellerEmail)} ${outline.sellerPhone ? `• ${fmt(outline.sellerPhone)}` : ''}</div></div>`:''}
     </div>
 
     <div class="card">
       <div class="card-title">Representation & Agencies</div>
       <div class="field"><div class="label">Selling Agent / Agency</div><div class="value">${fmt(outline.sellingAgentName)} (${fmt(outline.sellingAgencyName)})</div></div>
-      <div class="field"><div class="label">Selling Agent Contact</div><div class="value">${fmt(outline.sellingAgentEmail)} ${outline.sellingAgentCell ? `• ${outline.sellingAgentCell}` : ''}</div></div>
+      <div class="field"><div class="label">Selling Agent Contact</div><div class="value">${fmt(outline.sellingAgentEmail)} ${outline.sellingAgentCell ? `• ${fmt(outline.sellingAgentCell)}` : ''}</div></div>
       <div style="margin-top: 10px;" className="field"><div class="label">Listing Agent / Agency</div><div class="value">${fmt(outline.listingAgentName)} (${fmt(outline.listingAgencyName)})</div></div>
-      <div class="field"><div class="label">Listing Agent Contact</div><div class="value">${fmt(outline.listingAgentEmail)} ${outline.listingAgentCell ? `• ${outline.listingAgentCell}` : ''}</div></div>
+      <div class="field"><div class="label">Listing Agent Contact</div><div class="value">${fmt(outline.listingAgentEmail)} ${outline.listingAgentCell ? `• ${fmt(outline.listingAgentCell)}` : ''}</div></div>
     </div>
   </div>
 
@@ -800,20 +620,20 @@ export default {
     <div class="card">
       <div class="card-title">Attorneys</div>
       <div class="field"><div class="label">Buyer's Attorney</div><div class="value">${fmt(outline.buyerAttorneyName)}</div></div>
-      <div class="field"><div class="label">Contact</div><div class="value">${fmt(outline.buyerAttorneyEmail)} ${outline.buyerAttorneyPhone ? `• ${outline.buyerAttorneyPhone}` : ''}</div></div>
+      <div class="field"><div class="label">Contact</div><div class="value">${fmt(outline.buyerAttorneyEmail)} ${outline.buyerAttorneyPhone ? `• ${fmt(outline.buyerAttorneyPhone)}` : ''}</div></div>
       <div style="margin-top: 10px;" className="field"><div class="label">Seller's Attorney</div><div class="value">${fmt(outline.sellerAttorneyName)}</div></div>
-      <div class="field"><div class="label">Contact</div><div class="value">${fmt(outline.sellerAttorneyEmail)} ${outline.sellerAttorneyPhone ? `• ${outline.sellerAttorneyPhone}` : ''}</div></div>
+      <div class="field"><div class="label">Contact</div><div class="value">${fmt(outline.sellerAttorneyEmail)} ${outline.sellerAttorneyPhone ? `• ${fmt(outline.sellerAttorneyPhone)}` : ''}</div></div>
     </div>
 
     <div class="card">
       <div class="card-title">Financials & Loan</div>
       <div class="grid-2">
-        <div class="field"><div class="label">Selling Price</div><div class="value">${fmtPrice(outline.sellingPrice || tx.price)}</div></div>
+        <div class="field"><div class="label">Selling Price</div><div class="value">${fmtPrice(tx.financials_version ? tx.price : outline.sellingPrice || tx.price)}</div></div>
         <div class="field"><div class="label">Contract Deposit</div><div class="value">${fmtPrice(outline.depositAmount)}</div></div>
         <div class="field"><div class="label">Mortgage Amount</div><div class="value">${fmtPrice(outline.mortgageAmount)}</div></div>
         <div class="field"><div class="label">Cash at Closing</div><div class="value">${fmtPrice(outline.cashAtClosing)}</div></div>
       </div>
-      <div class="field"><div class="label">Loan Officer</div><div class="value">${fmt(outline.loanOfficerName)} ${outline.loanOfficerPhone ? `(${outline.loanOfficerPhone})` : ''}</div></div>
+      <div class="field"><div class="label">Loan Officer</div><div class="value">${fmt(outline.loanOfficerName)} ${outline.loanOfficerPhone ? `(${fmt(outline.loanOfficerPhone)})` : ''}</div></div>
     </div>
   </div>
 
@@ -824,7 +644,7 @@ export default {
       <div class="field"><div class="label">Inspection Contingency</div><div class="value">${fmt(outline.inspectionDate || tx.home_inspection_date)}</div></div>
       <div class="field"><div class="label">Mortgage Commitment Date</div><div class="value">${fmt(outline.mortgageCommitmentDate || tx.pending_date)}</div></div>
     </div>
-    ${outline.notes ? `<div class="field" style="margin-top:8px;"><div class="label">Notes</div><div class="value">${outline.notes}</div></div>` : ''}
+    ${outline.notes ? `<div class="field" style="margin-top:8px;"><div class="label">Notes</div><div class="value">${fmt(outline.notes)}</div></div>` : ''}
   </div>
 
   <div class="footer">
@@ -839,49 +659,12 @@ export default {
         return new Response(html, {
           headers: {
             'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control':'no-store',
             'Content-Disposition': `inline; filename="Deal_Outline_${tx.name.replace(/[^a-zA-Z0-9]/g, '_')}.html"`
           }
         })
       }
 
-
-      // Add team member
-      const txTeamMatch = path.match(/^\/api\/transactions\/([^/]+)\/team$/)
-      if (txTeamMatch && method === 'POST') {
-        const txId = txTeamMatch[1]
-        const body: any = await request.json()
-
-        // Ensure user belongs to the tenant
-        const userExists = await env.DB.prepare('SELECT id FROM users WHERE id = ? AND tenant_id = ?').bind(body.user_id, tenantId).first()
-        if (!userExists) return err('User not found in this workspace', 404)
-
-        const existing = await env.DB.prepare('SELECT id FROM transaction_team WHERE transaction_id = ? AND user_id = ?').bind(txId, body.user_id).first()
-        if (existing) return err('User is already on the team', 400)
-
-        // Check if there are already 4 team members
-        const countRes = await env.DB.prepare('SELECT COUNT(*) as count FROM transaction_team WHERE transaction_id = ?').bind(txId).first<{ count: number }>()
-        if (countRes && countRes.count >= 4) {
-          return err('Maximum 4 team members allowed per deal', 400)
-        }
-        await env.DB.prepare(`
-          INSERT INTO transaction_team (id, transaction_id, tenant_id, user_id, role)
-          VALUES (?, ?, ?, ?, ?)
-        `).bind(newId(), txId, tenantId, body.user_id, body.role || 'co-agent').run()
-
-        return ok({ success: true })
-      }
-
-      // Remove team member
-      const txTeamDeleteMatch = path.match(/^\/api\/transactions\/([^/]+)\/team\/([^/]+)$/)
-      if (txTeamDeleteMatch && method === 'DELETE') {
-        const txId = txTeamDeleteMatch[1]
-        const targetUserId = txTeamDeleteMatch[2]
-
-        await env.DB.prepare('DELETE FROM transaction_team WHERE transaction_id = ? AND user_id = ? AND tenant_id = ?')
-          .bind(txId, targetUserId, tenantId).run()
-
-        return ok({ success: true })
-      }
 
       // Add a single task
       const txTasksMatch = path.match(/^\/api\/transactions\/([^/]+)\/tasks$/)
@@ -905,7 +688,7 @@ export default {
           taskId,
           txId,
           tenantId,
-          body.title,
+          body.title || 'Untitled Task',
           body.description || null,
           body.due_date || null,
           txId,
@@ -1042,14 +825,35 @@ export default {
           .first<any>()
         if (!existing) return err('Not found', 404)
 
+        if (existing.financials_version > 0) {
+          for (const field of ['price', 'commission_amount', 'commission_rate', 'commission_split_buyer_percent', 'commission_split_co_broker_percent', 'commission_split_referral_percent']) {
+            if (body[field] !== undefined && body[field] !== existing[field]) return err('Edit prices and compensation in Financials.', 409)
+          }
+          if (existing.financials_state === 'approved' && ((body.status !== undefined && body.status !== existing.status) || (body.actual_close_date !== undefined && body.actual_close_date !== existing.actual_close_date))) return err('Save a financial revision for review before changing an approved closing.', 409)
+        }
+        const writes: D1PreparedStatement[] = []
+        if (body.expected_revision !== undefined && body.expected_revision !== existing.revision) return err('Transaction changed; reload before saving', 409)
         if (existing.is_locked === 1 && role !== 'admin' && role !== 'broker') {
           return err('This transaction is locked by an administrator and cannot be modified.', 403)
         }
 
         const nextName = body.name ?? existing.name
         const nextType = body.type ?? existing.type
-        const nextStatus = body.status ?? existing.status
-        const nextPrice = body.price !== undefined ? body.price : existing.price
+        const nextStatus = body.status !== undefined
+          ? normalizeTransactionStatus(body.status)
+          : normalizeTransactionStatus(existing.status)
+        if (!nextStatus) return err('Unknown transaction status.', 400)
+        if (!workflowPhases(existing.workflow_key).includes(nextStatus)) return err('Stage is not part of this deal workflow', 400)
+        let nextPrice = body.price !== undefined ? body.price : existing.price
+        if (existing.financials_version > 0 && nextStatus !== existing.status) {
+          const saved = await env.DB.prepare('SELECT data_json FROM deal_financial_versions WHERE tenant_id=? AND transaction_id=? AND version=?').bind(tenantId,txId,existing.financials_version).first<{ data_json: string }>()
+          if (saved) {
+            const f = JSON.parse(saved.data_json)
+            const key = nextStatus === 'closed' ? 'sold' : ['under_contract','board_package','closing_prep'].includes(nextStatus) ? 'contract' : 'listing'
+            nextPrice = f.prices[key] === null ? null : f.prices[key] / 100
+            writes.push(env.DB.prepare('UPDATE transactions SET financial_price_label=? WHERE id=? AND tenant_id=?').bind(key === 'listing' ? 'Asking' : key === 'contract' ? 'Contract' : 'Sold',txId,tenantId))
+          }
+        }
         const nextCommissionAmount = body.commission_amount !== undefined ? body.commission_amount : existing.commission_amount
         const nextCommissionRate = body.commission_rate !== undefined ? body.commission_rate : existing.commission_rate
         const nextTargetCloseDate = body.target_close_date !== undefined ? body.target_close_date : existing.target_close_date
@@ -1060,12 +864,14 @@ export default {
         const nextListedDate = body.listed_date !== undefined ? body.listed_date : existing.listed_date
         const nextExpireDate = body.expire_date !== undefined ? body.expire_date : existing.expire_date
         const nextOfferDate = body.offer_date !== undefined ? body.offer_date : existing.offer_date
+        const nextOfferAcceptedDate = body.offer_accepted_date !== undefined ? body.offer_accepted_date : existing.offer_accepted_date
         const nextPendingDate = body.pending_date !== undefined ? body.pending_date : existing.pending_date
         const nextHomeInspectionDate = body.home_inspection_date !== undefined ? body.home_inspection_date : existing.home_inspection_date
         const nextPossessionDate = body.possession_date !== undefined ? body.possession_date : existing.possession_date
         const nextEscrowDate = body.escrow_date !== undefined ? body.escrow_date : existing.escrow_date
         const nextInspectionDeadline = body.inspection_deadline !== undefined ? body.inspection_deadline : existing.inspection_deadline
         const nextAppraisalDate = body.appraisal_date !== undefined ? body.appraisal_date : existing.appraisal_date
+        const nextClosingDate = body.closing_date !== undefined ? body.closing_date : existing.closing_date
 
         // Overhauled business logic fields
         const nextEarnestMoneyAmount = body.earnest_money_amount !== undefined ? body.earnest_money_amount : existing.earnest_money_amount
@@ -1084,27 +890,31 @@ export default {
         const nextPostOccupancyEscrowHeld = body.post_occupancy_escrow_held !== undefined ? body.post_occupancy_escrow_held : existing.post_occupancy_escrow_held
 
         let nextActualCloseDate = body.actual_close_date !== undefined ? body.actual_close_date : existing.actual_close_date
-        if (nextStatus === 'closed' && !nextActualCloseDate) {
-          nextActualCloseDate = new Date().toISOString().split('T')[0]
-        } else if (nextStatus !== 'closed') {
+        if (nextStatus === 'closed' && !isDateOnly(nextActualCloseDate)) {
+          // Auto-default to today's date if not specified
+          nextActualCloseDate = new Date().toISOString().slice(0, 10)
+        }
+        if (nextStatus !== 'closed') {
           nextActualCloseDate = null
         }
 
         // Reopen guard & stage regression checker
         if (body.status !== undefined && body.status !== existing.status) {
-          const STAGE_ORDER = ['lead', 'active', 'offer_received', 'under_contract', 'closed']
-          const existingIndex = STAGE_ORDER.indexOf(existing.status)
-          const nextIndex = STAGE_ORDER.indexOf(nextStatus)
+          if (!canTransitionTransaction(existing.status, nextStatus, role)) {
+            return err(`The transaction cannot move from ${existing.status} to ${nextStatus}.`, 400)
+          }
+          const existingIndex = transactionStageIndex(existing.status)
+          const nextIndex = transactionStageIndex(nextStatus)
           if (nextIndex < existingIndex) {
-            // Stage regression occurs
-            if (existing.status === 'closed' && role !== 'admin' && role !== 'broker') {
-              return err('Stage-Gate Compliance: Closed transactions can only be reopened by a broker or administrator.', 403)
+            // Stage regression or reopening occurs
+            if (existing.status === 'closed' && role !== 'admin' && role !== 'broker' && existing.assigned_to !== effectiveUserId) {
+              return err('Stage-Gate Compliance: Closed transactions can only be reopened by the deal owner, a broker, or administrator.', 403)
             }
             // Log audit log event into transaction_outcomes
             const u = await env.DB.prepare('SELECT name FROM users WHERE id = ?').bind(userId).first<any>()
             const userName = u?.name || 'Authorized User'
             const outcomeId = crypto.randomUUID()
-            await env.DB.prepare(`
+            writes.push(env.DB.prepare(`
             INSERT INTO transaction_outcomes (id, transaction_id, tenant_id, user_id, message, is_broker_advice, acted_as_assistant_for, assistant_assignment_id, created_at)
             VALUES (?, ?, ?, ?, ?, 1, ?, ?, datetime("now"))
           `).bind(
@@ -1112,14 +922,16 @@ export default {
             txId,
             tenantId,
             userId,
-            `[Audit Log] Stage regressed from ${existing.status.toUpperCase()} to ${nextStatus.toUpperCase()} by ${userName}.`,
+            existing.status === 'closed'
+              ? `[Audit Log] Closed transaction reopened to ${nextStatus.toUpperCase()} by ${userName}.`
+              : `[Audit Log] Stage moved from ${existing.status.toUpperCase()} to ${nextStatus.toUpperCase()} by ${userName}.`,
             isAssistant ? effectiveUserId : null,
-            isAssistant ? assignmentId : null
-          ).run()
+            isAssistant ? (assignmentId || null) : null
+          ))
           }
         }
 
-        // Stage-gate enforcement: require milestone dates when advancing to gated stages
+        // Stage-gate compliance audit: notify broker if closing with pending items without blocking the agent
         if (body.status !== undefined && body.status !== existing.status) {
           let complianceTasks: any[] = []
           if (body.status === 'closed') {
@@ -1135,92 +947,120 @@ export default {
             escrowDate: nextEscrowDate,
             inspectionDeadline: nextInspectionDeadline,
             appraisalDate: nextAppraisalDate,
-          }, complianceTasks)
+          }, complianceTasks, existing.workflow_key)
 
-          if (!gate.allowed) {
-            return err(`Stage-Gate Compliance: ${gate.missing.join('; ')} required before moving to ${body.status === 'closed' ? 'Closed' : 'Under Contract'}.`, 400)
+          if (!gate.allowed && body.status === 'closed') {
+            await createNotification(env.DB, tenantId, `Compliance notice: Deal "${nextName ?? existing.name ?? 'Deal'}" marked closed with pending items: ${gate.missing.join('; ')}`)
           }
         }
 
         if (body.notes !== undefined && body.notes !== existing.notes && body.notes) {
           const outcomeId = crypto.randomUUID()
-          await env.DB.prepare(`
+          writes.push(env.DB.prepare(`
             INSERT INTO transaction_outcomes (id, transaction_id, tenant_id, user_id, message, is_broker_advice, created_at)
             VALUES (?, ?, ?, ?, ?, 0, datetime("now"))
-          `).bind(outcomeId, txId, tenantId, userId, `[Notes Update] ${body.notes}`).run()
+          `).bind(outcomeId, txId, tenantId, userId, `[Notes Update] ${body.notes}`))
         }
         if (body.earnest_money_notes !== undefined && body.earnest_money_notes !== existing.earnest_money_notes && body.earnest_money_notes) {
           const outcomeId = crypto.randomUUID()
-          await env.DB.prepare(`
+          writes.push(env.DB.prepare(`
             INSERT INTO transaction_outcomes (id, transaction_id, tenant_id, user_id, message, is_broker_advice, created_at)
             VALUES (?, ?, ?, ?, ?, 0, datetime("now"))
-          `).bind(outcomeId, txId, tenantId, userId, `[Earnest Money Note] ${body.earnest_money_notes}`).run()
+          `).bind(outcomeId, txId, tenantId, userId, `[Earnest Money Note] ${body.earnest_money_notes}`))
         }
         if (body.deal_failure_notes !== undefined && body.deal_failure_notes !== existing.deal_failure_notes && body.deal_failure_notes) {
           const outcomeId = crypto.randomUUID()
-          await env.DB.prepare(`
+          writes.push(env.DB.prepare(`
             INSERT INTO transaction_outcomes (id, transaction_id, tenant_id, user_id, message, is_broker_advice, created_at)
             VALUES (?, ?, ?, ?, ?, 0, datetime("now"))
-          `).bind(outcomeId, txId, tenantId, userId, `[Deal Failure Note] ${body.deal_failure_notes}`).run()
+          `).bind(outcomeId, txId, tenantId, userId, `[Deal Failure Note] ${body.deal_failure_notes}`))
         }
 
-        await env.DB.prepare(`
+        writes.push(env.DB.prepare(`
           UPDATE transactions
           SET name = ?, type = ?, status = ?, price = ?, commission_amount = ?, commission_rate = ?,
               target_close_date = ?, actual_close_date = ?, agreement_type = ?, agreement_expiration_date = ?, parties_involved = ?,
               is_locked = ?, listed_date = ?, expire_date = ?, offer_date = ?, pending_date = ?, home_inspection_date = ?, possession_date = ?,
-              escrow_date = ?, inspection_deadline = ?, appraisal_date = ?,
+              escrow_date = ?, inspection_deadline = ?, appraisal_date = ?, offer_accepted_date = ?, closing_date = ?,
               earnest_money_amount = ?, earnest_money_status = ?, earnest_money_notes = ?,
               commission_split_buyer_percent = ?, commission_split_co_broker_percent = ?, commission_split_referral_percent = ?,
               repair_credit = ?, attorney_review_start_date = ?, attorney_review_status = ?,
               deal_failure_reason = ?, deal_failure_notes = ?,
               post_occupancy_deadline = ?, post_occupancy_daily_rate = ?, post_occupancy_escrow_held = ?,
               updated_by_assistant = ?, assistant_assignment_id = ?,
+              revision = CASE WHEN revision = ? THEN revision + 1 ELSE -1 END,
               updated_at = datetime("now")
           WHERE id = ? AND tenant_id = ?
         `).bind(
-          nextName, nextType, nextStatus, nextPrice ?? null, nextCommissionAmount ?? null, nextCommissionRate ?? null,
+          nextName ?? existing.name ?? 'Untitled Deal',
+          nextType ?? existing.type ?? 'sale',
+          nextStatus ?? 'lead',
+          nextPrice ?? null, nextCommissionAmount ?? null, nextCommissionRate ?? null,
           nextTargetCloseDate ?? null, nextActualCloseDate ?? null, nextAgreementType ?? null, nextAgreementExpirationDate ?? null, nextPartiesInvolved ?? null,
           nextIsLocked, nextListedDate ?? null, nextExpireDate ?? null, nextOfferDate ?? null, nextPendingDate ?? null, nextHomeInspectionDate ?? null, nextPossessionDate ?? null,
-          nextEscrowDate ?? null, nextInspectionDeadline ?? null, nextAppraisalDate ?? null,
+          nextEscrowDate ?? null, nextInspectionDeadline ?? null, nextAppraisalDate ?? null, nextOfferAcceptedDate ?? null, nextClosingDate ?? null,
           nextEarnestMoneyAmount ?? null, nextEarnestMoneyStatus ?? null, nextEarnestMoneyNotes ?? null,
           nextCommissionSplitBuyerPercent ?? null, nextCommissionSplitCoBrokerPercent ?? null, nextCommissionSplitReferralPercent ?? null,
           nextRepairCredit ?? null, nextAttorneyReviewStartDate ?? null, nextAttorneyReviewStatus ?? null,
           nextDealFailureReason ?? null, nextDealFailureNotes ?? null,
           nextPostOccupancyDeadline ?? null, nextPostOccupancyDailyRate ?? null, nextPostOccupancyEscrowHeld ?? null,
-          isAssistant ? 1 : 0, isAssistant ? assignmentId : null,
-          txId, tenantId
-        ).run()
+          isAssistant ? 1 : 0, isAssistant ? (assignmentId || null) : null,
+          existing.revision ?? 0, txId, tenantId
+        ))
 
-        // Audit log for delegated update
-        if (isAssistant) {
-          const outcomeId = newId()
-          await env.DB.prepare(`
-            INSERT INTO transaction_outcomes (id, transaction_id, tenant_id, user_id, message, is_broker_advice, acted_as_assistant_for, assistant_assignment_id, created_at)
-            VALUES (?, ?, ?, ?, ?, 0, ?, ?, datetime('now'))
-          `).bind(newId(), txId, tenantId, userId, `[Delegated Update] Deal updated by assistant`, effectiveUserId, assignmentId).run()
-        }
-
+        // Outline links and delegated audit commit with the business update.
         if (body.parties_involved !== undefined && typeof nextPartiesInvolved === 'string') {
-          try {
-            const outline = JSON.parse(nextPartiesInvolved)
-            if (outline && typeof outline === 'object') {
-              await syncOutlineToCrmAndNetwork(env.DB, tenantId, userId, txId, String(nextName || 'Deal'), outline)
-            }
-          } catch {
-            // Ignore non-JSON notes format and keep backward compatibility
+          let outline: unknown
+          try { outline = JSON.parse(nextPartiesInvolved) } catch { /* legacy free-text outline */ }
+          if (outline && typeof outline === 'object' && !Array.isArray(outline)) {
+            if ((isAssistant && !canAccessContacts) || request.headers.get('X-Internal-CRM-Read')!=='1') return err('CRM access required to synchronize outline contacts',403)
+            writes.push(...await outlinePosting(env.DB,tenantId,existing.assigned_to || effectiveUserId || userId,txId,outline as Record<string,unknown>,{userId,role}))
           }
         }
+        if (isAssistant) writes.push(env.DB.prepare(`INSERT INTO transaction_outcomes
+          (id,transaction_id,tenant_id,user_id,message,is_broker_advice,acted_as_assistant_for,assistant_assignment_id,created_at)
+          VALUES(?,?,?,?,?,0,?,?,datetime('now'))`).bind(newId(),txId,tenantId,userId,'[Delegated Update] Deal updated by assistant',effectiveUserId,assignmentId || null))
+
+        // Deal, earned compensation, and CRM lifecycle share one D1 database.
+        // The batch also rolls back the deal if any consequence fails.
+        if (!existing.financials_version && existing.assigned_to && (nextStatus !== existing.status || nextCommissionAmount !== existing.commission_amount || nextActualCloseDate !== existing.actual_close_date)) {
+          writes.push(...await commissionPosting(env.DB, {
+            tenantId, transactionId: txId, agentId: existing.assigned_to, actorId: userId,
+            revision: existing.revision + 1, closed: nextStatus === 'closed', closeDate: nextActualCloseDate,
+            gross: nextCommissionAmount,
+          }))
+        }
+        if (existing.financials_version > 0 && existing.status === 'closed' && nextStatus !== 'closed') writes.push(...await reopenFinancials(env.DB, tenantId, txId, userId))
+        if (nextStatus === 'closed') {
+          writes.push(env.DB.prepare(`UPDATE contacts SET lifecycle_stage = 'past_client', updated_at = datetime('now')
+            WHERE tenant_id = ? AND lifecycle_stage = 'active_client' AND id IN (
+              SELECT contact_id FROM transaction_parties WHERE transaction_id = ? AND tenant_id = ?
+                AND (is_primary = 1 OR role IN ('buyer', 'seller', 'landlord', 'tenant'))
+            ) AND NOT EXISTS (
+              SELECT 1 FROM transaction_parties p JOIN transactions t ON t.id = p.transaction_id AND t.tenant_id = p.tenant_id
+              WHERE p.contact_id = contacts.id AND p.tenant_id = contacts.tenant_id AND t.id <> ?
+                AND t.is_active = 1 AND t.status NOT IN ('closed', 'fallen_through', 'cancelled', 'archived')
+            )`).bind(tenantId, txId, tenantId, txId))
+        }
+        await env.DB.batch(writes)
 
         return ok({ success: true })
       }
 
       // Delete transaction (DELETE /api/transactions/:id)
       if (txSingleMatch && method === 'DELETE') {
-        if (role !== 'admin' && role !== 'broker') {
-          return err('Only brokers and admins have authority to delete deals', 403)
-        }
         const txId = txSingleMatch[1]
+        // Allow admin, broker, or the deal's original creator/owner
+        if (!['admin', 'broker'].includes(role)) {
+          const existingTx = await env.DB
+            .prepare('SELECT assigned_to FROM transactions WHERE id = ? AND tenant_id = ? AND is_active = 1')
+            .bind(txId, tenantId)
+            .first<any>()
+          if (!existingTx) return err('Deal not found', 404)
+          if (existingTx.assigned_to !== userId) {
+            return err('You can only delete deals you created. Ask a broker or admin to delete other deals.', 403)
+          }
+        }
         await env.DB.prepare('UPDATE transactions SET is_active = 0, updated_at = datetime(\'now\') WHERE id = ? AND tenant_id = ?').bind(txId, tenantId).run()
         return ok({ success: true, message: 'Deal deleted successfully' })
       }
@@ -1578,46 +1418,6 @@ function validateOfferDetails(offer: any): { valid: boolean; error?: string } {
   if (!offer || typeof offer !== 'object') {
     return { valid: false, error: 'Offer payload must be an object' }
   }
-  if (typeof offer.purchaserName !== 'string' || !offer.purchaserName.trim()) {
-    return { valid: false, error: 'Purchaser Name is required and must be a string' }
-  }
-  const price = Number(offer.purchasePrice)
-  if (isNaN(price) || price <= 0) {
-    return { valid: false, error: 'Purchase Price must be a positive number' }
-  }
-  if (typeof offer.offerDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(offer.offerDate)) {
-    return { valid: false, error: 'Offer Date is required and must be in YYYY-MM-DD format' }
-  }
-  if (offer.offerType !== 'sales_agreement' && offer.offerType !== 'loi') {
-    return { valid: false, error: 'Offer Type must be either sales_agreement or loi' }
-  }
-  if (offer.status && !['pending', 'accepted', 'rejected'].includes(offer.status)) {
-    return { valid: false, error: 'Invalid offer status' }
-  }
-
-  const numericFields = [
-    'downPaymentAmount',
-    'downPaymentPercent',
-    'mortgageAmount',
-    'buyerBrokerCommission'
-  ]
-  for (const f of numericFields) {
-    if (offer[f] !== undefined && offer[f] !== null && offer[f] !== '') {
-      if (isNaN(Number(offer[f]))) {
-        return { valid: false, error: `${f} must be a number` }
-      }
-    }
-  }
-
-  const dateFields = ['closingDate', 'possessionDate', 'inspectionDate', 'inspectionDeadline', 'appraisalDeadline', 'escrowDate']
-  for (const f of dateFields) {
-    if (offer[f] && typeof offer[f] === 'string') {
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(offer[f])) {
-        return { valid: false, error: `${f} must be in YYYY-MM-DD format` }
-      }
-    }
-  }
-
   return { valid: true }
 }
 
@@ -1634,14 +1434,28 @@ function validateOfferDetails(offer: any): { valid: boolean; error?: string } {
         }
 
         // Enforce transaction lock status
-        const tx = await env.DB.prepare('SELECT is_locked FROM transactions WHERE id = ? AND tenant_id = ? AND is_active = 1').bind(txId, tenantId).first<any>()
+        const tx = await env.DB.prepare('SELECT is_locked,assigned_to FROM transactions WHERE id = ? AND tenant_id = ? AND is_active = 1').bind(txId, tenantId).first<any>()
+        if (!tx) return err('Deal not found', 404)
+        if (!['admin','broker'].includes(role) && tx.assigned_to !== effectiveUserId) {
+          const member = await env.DB.prepare('SELECT 1 FROM transaction_team WHERE transaction_id=? AND user_id=?').bind(txId,effectiveUserId).first()
+          if (!member) return err('Deal not found',404)
+        }
         if (tx && tx.is_locked === 1 && role !== 'admin' && role !== 'broker') {
           return err('This transaction is locked by an administrator and offers cannot be modified.', 403)
         }
 
         const id = offer.id && !offer.id.startsWith('offer_') ? offer.id : newId()
-        const purchaserName = offer.purchaserName || 'Unnamed Purchaser'
-        const purchasePrice = Number(offer.purchasePrice || 0)
+        const existingOffer = await env.DB.prepare('SELECT tenant_id,transaction_id FROM transaction_offers WHERE id=?').bind(id).first<any>()
+        if (existingOffer && (existingOffer.tenant_id !== tenantId || existingOffer.transaction_id !== txId)) return err('Offer not found',404)
+        const purchaserName = (offer.purchaserName || 'Unnamed Purchaser').trim()
+
+        let purchasePrice = 0
+        if (typeof offer.purchasePrice === 'number') {
+          purchasePrice = offer.purchasePrice
+        } else if (typeof offer.purchasePrice === 'string') {
+          purchasePrice = Number(offer.purchasePrice.replace(/[^0-9.]/g, '')) || 0
+        }
+
         const offerDate = offer.offerDate || new Date().toISOString().substring(0, 10)
         const offerType = offer.offerType || 'sales_agreement'
         const status = offer.status || 'pending'
@@ -1649,8 +1463,9 @@ function validateOfferDetails(offer: any): { valid: boolean; error?: string } {
         const detailObj = { ...offer, id, status }
         const detailsJson = JSON.stringify(detailObj)
 
-        await env.DB
-          .prepare(`
+        const offerWrites: D1PreparedStatement[] = []
+        if (status === 'accepted') offerWrites.push(env.DB.prepare("UPDATE transaction_offers SET status='pending',details_json=json_set(details_json,'$.status','pending'),updated_at=datetime('now') WHERE tenant_id=? AND transaction_id=? AND id!=? AND status='accepted'").bind(tenantId,txId,id))
+        offerWrites.push(env.DB.prepare(`
             INSERT INTO transaction_offers (id, transaction_id, tenant_id, purchaser_name, purchase_price, offer_date, offer_type, status, details_json, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
             ON CONFLICT(id) DO UPDATE SET
@@ -1662,8 +1477,8 @@ function validateOfferDetails(offer: any): { valid: boolean; error?: string } {
               details_json = excluded.details_json,
               updated_at = datetime('now')
           `)
-          .bind(id, txId, tenantId, purchaserName, purchasePrice, offerDate, offerType, status, detailsJson)
-          .run()
+          .bind(id, txId, tenantId, purchaserName, purchasePrice, offerDate, offerType, status, detailsJson))
+        await env.DB.batch(offerWrites)
 
         return ok({
           ...detailObj,
@@ -1694,6 +1509,7 @@ function validateOfferDetails(offer: any): { valid: boolean; error?: string } {
 
       return err('Transactions endpoint not found', 404)
     } catch (e: any) {
+      if(e?.message==='Inventory ownership unavailable')return err('Inventory ownership unavailable. Retry shortly.',503)
       return err(e.message, 500)
     }
   }

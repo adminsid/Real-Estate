@@ -1,0 +1,7 @@
+# Inventory owns listing facts and media; tour websites publish reviewed presentations
+
+Accepted November 7, 2026. Market status, listing agreement, marketing authority, audience and publication remain separate dimensions. Expiring soon is a New York business-date queue; Pending and Active Under Contract retain their market status when an agreement expires, while public media and linked websites check the agreement independently.
+
+Connected property websites use the existing tour service on forsale.tours and forrent.tours. Inventory owns canonical facts and original ordered media; the tour service stores presentation drafts and published snapshots referencing source asset IDs rather than copying originals. Refresh imports a source fingerprint covering listing updates and shareable media order/roles; publishing rejects stale fingerprints. Linked canonical facts cannot be independently edited in the tour studio.
+
+The services use private bindings plus a dedicated service credential and verified tenant/user identity for editing. Every anonymous tour page, inquiry and media read rechecks current source publication permission before serving content or cached derivatives. This intentionally trades owner-service availability and additional reads for prompt privacy/authority revocation. Images are derived from private R2 originals through bounded presets; original downloads remain separate. Long-lived internal derivative caching does not grant public access or promise recall of previously downloaded bytes.

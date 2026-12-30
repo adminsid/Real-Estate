@@ -1,11 +1,12 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useWorkspaceDateTime } from '@/hooks/useWorkspaceDateTime'
+import { DashboardTools } from '../DashboardTools'
+import { dealCommission } from '@/lib/commissionMetrics'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import * as Icons from 'lucide-react'
 import { SkeletonMetricGrid } from '@/components/common/SkeletonLoader'
-import { NAV_CATEGORIES, isCategoryVisible, isSubitemVisible } from '@/utils/constants'
-import { AppTile } from '@/components/apps/AppTile'
-import type { AppModule } from '@/types'
-import { OPEN_PIPELINE_STATUSES } from '@/lib/transactionStatus'
+import type { AppModule, QuickLink } from '@/types'
+import { isOpenDashboardDeal, isUpcomingClosing } from '../upcoming-closings'
 
 interface BrokerTx {
   id: string
@@ -28,62 +29,46 @@ interface BrokerDashboardProps {
   can: (module: string, action: string) => boolean
   user: { id?: string; role: string } | null | undefined
   allowedAppModules: AppModule[]
+  visibleQuickLinks?: QuickLink[]
+  onEditQuickLinks?: () => void
 }
 
-export function BrokerDashboard({ can, user, allowedAppModules }: BrokerDashboardProps) {
+export function BrokerDashboard({
+  allowedAppModules,
+  visibleQuickLinks = [],
+  onEditQuickLinks,
+}: BrokerDashboardProps) {
+  const { formatDate } = useWorkspaceDateTime()
   const [txs, setTxs] = useState<BrokerTx[]>([])
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState(false)
 
-  useEffect(() => {
-    let cancelled = false
-    async function load() {
-      try {
-        const res = await fetch('/api/transactions', { credentials: 'include' })
-        if (!res.ok) throw new Error('HTTP error')
-        const json = await res.json()
-        if (!cancelled && json.success && Array.isArray(json.data)) {
-          setTxs(json.data as BrokerTx[])
-        } else {
-          if (!cancelled) setLoadError(true)
-        }
-      } catch {
-        if (!cancelled) setLoadError(true)
-      } finally {
-        if (!cancelled) setLoading(false)
+  const load = useCallback(async () => {
+    setLoading(true)
+    setLoadError(false)
+    try {
+      const res = await fetch('/api/transactions', { credentials: 'include' })
+      if (!res.ok) throw new Error('HTTP error')
+      const json = await res.json()
+      if (json.success && Array.isArray(json.data)) {
+        setTxs(json.data as BrokerTx[])
+      } else {
+        setLoadError(true)
       }
+    } catch {
+      setLoadError(true)
+    } finally {
+      setLoading(false)
     }
-    load()
-    return () => { cancelled = true }
   }, [])
 
+  useEffect(() => {
+    load()
+  }, [load])
+
   // ── Derived collections (single source: txs) ─────────────────────────────
-  const within14 = (d?: string | null) => {
-    if (!d) return false
-    const t = Date.parse(d)
-    if (Number.isNaN(t)) return false
-    const now = Date.now()
-    return t >= now && t <= now + 14 * 24 * 60 * 60 * 1000
-  }
-
-  const commission = (t: BrokerTx) => {
-    if (t.commission_amount && Number(t.commission_amount) > 0) return Number(t.commission_amount)
-    if (t.price && t.commission_rate && Number(t.price) > 0 && Number(t.commission_rate) > 0) {
-      return (Number(t.price) * Number(t.commission_rate)) / 100
-    }
-    return 0
-  }
-
-  const closingSoon = useMemo(
-    () =>
-      txs.filter(
-        (t) =>
-          t.status !== 'closed' &&
-          t.status !== 'fallen_through' &&
-          within14(t.target_close_date),
-      ),
-    [txs],
-  )
+  const commission = dealCommission
+  const closingSoon = useMemo(() => txs.filter(isUpcomingClosing), [txs])
 
   const underContractMissingMilestones = useMemo(
     () =>
@@ -111,149 +96,98 @@ export function BrokerDashboard({ can, user, allowedAppModules }: BrokerDashboar
         byId.set(id, { deal, reasons: [reason] })
       }
     }
-     closingSoon.forEach((d) => track(d.id, d, 'Closing within 14 days'))
+    closingSoon.forEach((d) => track(d.id, d, 'Closing within 14 days'))
     underContractMissingMilestones.forEach((d) =>
-      track(d.id, d, 'Under contract — missing milestones'),
+      track(d.id, d, 'Missing milestones'),
     )
-    lockedDeals.forEach((d) => track(d.id, d, 'Locked'))
+    lockedDeals.forEach((d) => track(d.id, d, 'Locked deal'))
     return Array.from(byId.values()).sort((a, b) => {
       if (b.reasons.length !== a.reasons.length) return b.reasons.length - a.reasons.length
       const da = Date.parse(a.deal.target_close_date || '')
       const db = Date.parse(b.deal.target_close_date || '')
-      if (Number.isNaN(da)) return 1
+      if (Number.isNaN(da)) return Number.isNaN(db) ? 0 : 1
       if (Number.isNaN(db)) return -1
       return da - db
     })
   }, [closingSoon, underContractMissingMilestones, lockedDeals])
 
-  // ── Health metrics (max 5) ───────────────────────────────────────────────
-  const activeCount = useMemo(() => txs.filter((t) => t.status && OPEN_PIPELINE_STATUSES.includes(t.status as any)).length, [txs])
+  // ── Brokerage snapshot ──────────────────────────────────────────────────
+  const activeCount = useMemo(() => txs.filter(isOpenDashboardDeal).length, [txs])
   const underContractCount = useMemo(() => txs.filter((t) => t.status === 'under_contract').length, [txs])
-  const closingSoonCount = useMemo(
-    () => txs.filter((t) => t.status !== 'closed' && t.status !== 'fallen_through' && within14(t.target_close_date)).length,
-    [txs],
-  )
+  const closingSoonCount = closingSoon.length
   const projectedCommission = useMemo(() => {
-    const relevant = txs.filter((t) => t.status && OPEN_PIPELINE_STATUSES.includes(t.status as any))
+    const relevant = txs.filter(isOpenDashboardDeal)
     return Math.round(relevant.reduce((acc: number, t: BrokerTx) => acc + commission(t), 0))
   }, [txs])
-  const pausedOrFallen = useMemo(
-    () => txs.filter((t) => t.status === 'paused' || t.status === 'fallen_through').length,
-    [txs],
-  )
-
   const statCards = [
-    { key: 'active', icon: Icons.Activity, label: 'Active Deals', value: String(activeCount), color: '#3B82F6' },
-    { key: 'under_contract', icon: Icons.Clock, label: 'Under Contract', value: String(underContractCount), color: '#F59E0B' },
-    { key: 'closing', icon: Icons.Calendar, label: 'Closings (14d)', value: String(closingSoonCount), color: '#10B981' },
-    { key: 'commission', icon: Icons.DollarSign, label: 'Projected Commission', value: `$${projectedCommission.toLocaleString()}`, color: '#059669' },
-    { key: 'inactive', icon: Icons.PauseCircle, label: 'Paused / Fallen', value: String(pausedOrFallen), color: '#EF4444' },
-   ]
+    { key: 'active', icon: Icons.Activity, label: 'Active deals', value: String(activeCount), note: 'Brokerage · open pipeline', href: '/transactions/pipeline' },
+    { key: 'under_contract', icon: Icons.Clock, label: 'Under contract', value: String(underContractCount), note: 'Brokerage · current contracts', href: '/transactions/pipeline?status=under_contract' },
+    { key: 'closing', icon: Icons.CalendarDays, label: 'Closing in 14 days', value: String(closingSoonCount), note: 'Today through the next 14 days', href: '/transactions/pipeline?dashboard=closing' },
+    { key: 'commission', icon: Icons.DollarSign, label: 'Projected commission', value: `$${projectedCommission.toLocaleString()}`, note: 'Brokerage · open deals, before splits', href: '/transactions/pipeline' },
+  ]
 
   return (
     <div>
+      <div className="dashboard-section-header">
+        <div><h3>Business snapshot</h3><p>Brokerage overview · current pipeline</p></div>
+        <Link to="/transactions/pipeline" className="dashboard-text-button">Open pipeline <Icons.ArrowUpRight size={16} aria-hidden="true" /></Link>
+      </div>
       {loadError ? (
-        <div className="py-10 text-center">
-          <p className="text-sm text-gray-600 mb-3">Unable to load broker oversight data.</p>
-          <Link to="/transactions/pipeline" className="text-sm font-medium text-indigo-600 hover:text-indigo-800 underline">
-            View pipeline
-          </Link>
+        <div role="alert" className="dashboard-panel flex flex-wrap items-center justify-between gap-3">
+          <div><p className="font-semibold text-sm">Pipeline data is unavailable</p><p className="text-sm text-slate-500 mt-1">Your tools are still available below. Retry to refresh your snapshot.</p></div>
+          <button onClick={load} className="dashboard-text-button"><Icons.RefreshCw size={16} aria-hidden="true" /> Retry</button>
         </div>
       ) : (
         <>
-          {/* ── Do Now ───────────────────────────────────────────────────── */}
-          <section className="mb-6">
-            <div className="flex items-center gap-2 mb-3">
-              <Icons.AlertCircle className="h-4 w-4 text-red-500" />
-              <h3 className="text-sm font-bold text-gray-800 uppercase tracking-wider">Do Now</h3>
-            </div>
-            {doNowItems.length === 0 && !loading ? (
-              <div className="py-8 text-center text-gray-400 text-sm border border-dashed rounded-xl">
-                No deals currently match the broker attention rules.
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {doNowItems.slice(0, 8).map(({ deal, reasons }) => (
-                  <Link key={deal.id} to={`/transactions/${deal.id}`} className="flex items-center justify-between p-3 rounded-xl border border-gray-100 bg-gray-50/50 hover:bg-gray-100/60 transition-colors">
-                    <div className="flex items-center gap-2">
-                      <span className="text-sm font-medium text-gray-900 truncate">{deal.name}</span>
-                      {reasons.map((r, i) => (
-                        <span key={i} className="text-xs font-medium text-gray-600 bg-gray-100 px-2 py-0.5 rounded-full">
-                          {r}
-                        </span>
-                      ))}
-                    </div>
-                    {deal.target_close_date && within14(deal.target_close_date) && (
-                      <span className="text-xs font-bold text-blue-800 px-2 py-0.5 rounded-full bg-blue-100">
-                        {deal.target_close_date}
-                      </span>
-                    )}
-                  </Link>
-                ))}
-              </div>
-            )}
-            {doNowItems.length > 8 && (
-              <Link to="/transactions/pipeline" className="mt-3 text-sm font-medium text-indigo-600 hover:text-indigo-800 underline">
-                View all deals needing attention
+          <div className="dashboard-metrics">
+            {loading ? <div className="col-span-full"><SkeletonMetricGrid count={4} /></div> : statCards.map(card => (
+              <Link key={card.key} to={card.href} className="dashboard-metric">
+                <div className="dashboard-metric-label"><card.icon size={16} aria-hidden="true" />{card.label}</div>
+                <p className="dashboard-metric-value">{card.value}</p>
+                <p className="dashboard-metric-note">{card.note}</p>
               </Link>
-            )}
-          </section>
-
-          {/* ── Health ───────────────────────────────────────────────────── */}
-          <section className="mb-6">
-            <div className="flex items-center gap-2 mb-3">
-              <Icons.Target className="h-4 w-4 text-amber-600" />
-              <h3 className="text-sm font-bold text-gray-800 uppercase tracking-wider">Health</h3>
-            </div>
-            <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
-              {loading ? (
-                <SkeletonMetricGrid count={5} />
-              ) : (
-                statCards.map((card) => {
-                  const CardIcon = card.icon
-                  return (
-                    <div key={card.key} className="rounded-xl p-4 border bg-white text-center">
-                      <div className="flex items-center justify-center mb-2">
-                        <CardIcon className="h-5 w-5" style={{ color: card.color }} />
-                      </div>
-                      <p className="text-2xl font-bold text-gray-900">{card.value}</p>
-                      <p className="text-xs text-gray-600 mt-0.5">{card.label}</p>
-                    </div>
-                  )
-                })
-              )}
-            </div>
-          </section>
-
-          {/* ── Tools: broker-scoped module shortcuts (secondary) ───────── */}
-          {NAV_CATEGORIES.filter((cat) => isCategoryVisible(cat, user, can)).length > 0 && (
-            <section className="mb-6">
-              <h3 className="text-sm font-bold text-gray-800 uppercase tracking-wider mb-3">Workspace Modules</h3>
-              <div className="space-y-6">
-                {NAV_CATEGORIES.filter((cat) => isCategoryVisible(cat, user, can)).map((cat) => {
-                  const modules = allowedAppModules.filter((m) => m.category === cat.id && isSubitemVisible(m.id, cat.id, user, can))
-                  if (modules.length === 0) return null
-                  return (
-                    <div key={cat.id}>
-                      <div className="flex items-center gap-2 mb-2">
-                        <div className="h-1.5 w-4 rounded-full" style={{ backgroundColor: cat.color }} />
-                        <h4 className="text-xs font-bold text-gray-600 uppercase tracking-wider">{cat.label}</h4>
-                      </div>
-                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
-                        {modules.map((mod) => (
-                          <div key={mod.id} className="rounded-lg border border-gray-100 bg-gray-50/40">
-                            <AppTile module={mod} size="sm" />
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )
-                })}
+            ))}
+          </div>
+          <div className="dashboard-work-grid">
+            <section className="dashboard-panel" aria-labelledby="broker-attention-heading">
+              <div className="dashboard-section-header">
+                <div><h3 id="broker-attention-heading">Needs your attention{!loading && doNowItems.length > 0 && <span className="dashboard-count">{doNowItems.length}</span>}</h3><p>Resolve missing details and review upcoming closings.</p></div>
               </div>
+              {loading ? <p className="dashboard-empty" role="status">Checking your pipeline…</p> : doNowItems.length === 0 ? (
+                <div className="dashboard-empty"><strong>You're up to date</strong>No deals currently need a milestone or closing review.</div>
+              ) : (
+                <div>{doNowItems.slice(0, 5).map(({ deal, reasons }) => {
+                  const missing = [!deal.escrow_date && 'escrow date', !deal.inspection_deadline && 'inspection deadline', !deal.appraisal_date && 'appraisal date'].filter(Boolean)
+                  const needsMilestones = deal.status === 'under_contract' && missing.length > 0
+                  return <article key={deal.id} className="dashboard-attention-row">
+                    <span className="dashboard-attention-icon"><Icons.ClipboardList size={17} aria-hidden="true" /></span>
+                    <div className="min-w-0 flex-1">
+                      <h4>{deal.name}</h4>
+                      <p>{needsMilestones ? `Add ${missing.join(', ')}.` : reasons.join(' · ')}</p>
+                      {deal.target_close_date && <p>Target closing: {formatDate(deal.target_close_date)}</p>}
+                      {deal.is_locked === 1 && <p>Locked deal · review required</p>}
+                      <Link to={`/transactions/${deal.id}`} className="dashboard-row-action">{needsMilestones ? 'Review milestones' : 'Review deal'} <Icons.ArrowRight size={14} aria-hidden="true" /></Link>
+                    </div>
+                  </article>
+                })}</div>
+              )}
+              {doNowItems.length > 5 && <Link to="/transactions/pipeline" className="dashboard-row-action">View all {doNowItems.length} deals needing review <Icons.ArrowRight size={14} aria-hidden="true" /></Link>}
             </section>
-          )}
+            <section className="dashboard-panel" aria-labelledby="broker-closing-heading">
+              <div className="dashboard-section-header"><div><h3 id="broker-closing-heading">Next 14 days</h3><p>Upcoming brokerage closings</p></div></div>
+              {loading ? <p className="dashboard-empty" role="status">Loading closing dates…</p> : closingSoon.length === 0 ? (
+                <div className="dashboard-empty"><strong>No closings scheduled</strong>Deals with a target closing in the next 14 days will appear here.</div>
+              ) : closingSoon.slice().sort((a, b) => (a.target_close_date || '').localeCompare(b.target_close_date || '')).slice(0, 5).map(deal => (
+                <article key={deal.id} className="dashboard-attention-row">
+                  <div className="min-w-0"><p className="!mt-0 !text-brand-navy font-semibold">{formatDate(deal.target_close_date)}</p><h4 className="mt-1">{deal.name}</h4><Link to={`/transactions/${deal.id}`} className="dashboard-row-action">Review closing <Icons.ArrowRight size={14} aria-hidden="true" /></Link></div>
+                </article>
+              ))}
+              <Link to="/transactions/pipeline?dashboard=closing" className="dashboard-row-action mt-3">View closing pipeline <Icons.ArrowRight size={14} aria-hidden="true" /></Link>
+            </section>
+          </div>
         </>
       )}
+      <DashboardTools modules={allowedAppModules} quickLinks={visibleQuickLinks} onEditQuickLinks={onEditQuickLinks} />
     </div>
   )
 }

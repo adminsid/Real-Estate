@@ -30,7 +30,7 @@ export const NY_LAW_RESOURCES = [
     title: 'CE Requirements — NY Salesperson',
     description:
       '22.5 hours of continuing education required every 2 years for license renewal.',
-    url: 'https://primeamerica.theceshop.com/real-estate/',
+    url: 'https://nyceacademy.com/',
     category: 'Education',
   },
   {

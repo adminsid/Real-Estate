@@ -1,0 +1,13 @@
+{
+  "name": "forsale-tours",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "npm --prefix ../.. test -- workers/forsale-tours/__tests__",
+    "deploy": "npm run build && wrangler deploy",
+    "preview": "wrangler dev"
+  }
+}

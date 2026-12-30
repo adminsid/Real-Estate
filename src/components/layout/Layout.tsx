@@ -1,8 +1,11 @@
-import { useEffect } from 'react'
+import { useCallback, useEffect } from 'react'
 import clsx from 'clsx'
 import { Sidebar } from './Sidebar'
 import { Header } from './Header'
+import { QuickGuideDrawer } from './QuickGuideDrawer'
 import { ImpersonationBanner } from '@/components/ImpersonationBanner'
+import { PrimeViewPanel } from '@/components/prime-view'
+import { useAuth } from '@/context/AuthContext'
 import { useWorkspace } from '@/context/WorkspaceContext'
 
 interface LayoutProps {
@@ -11,7 +14,9 @@ interface LayoutProps {
 }
 
 export function Layout({ children, title }: LayoutProps) {
-  const { sidebarOpen, sidebarCollapsed, setSidebarOpen } = useWorkspace()
+  const { sidebarOpen, sidebarCollapsed, setSidebarOpen, primeView } = useWorkspace()
+  const { user } = useAuth()
+  const closeSidebar = useCallback(() => setSidebarOpen(false), [setSidebarOpen])
 
   // Close sidebar on small screens when route changes
   useEffect(() => {
@@ -31,7 +36,7 @@ export function Layout({ children, title }: LayoutProps) {
         Skip to main content
       </a>
       <ImpersonationBanner />
-      <div className="flex flex-1 overflow-hidden min-h-0">
+      <div className="flex flex-1 overflow-hidden min-h-0 relative">
         {/* ── Sidebar overlay (mobile) ────────────────────────────────── */}
         {sidebarOpen && (
           <div
@@ -44,12 +49,12 @@ export function Layout({ children, title }: LayoutProps) {
         <div
           className={clsx(
             'fixed lg:static inset-y-0 left-0 z-50 w-64 flex-shrink-0 transition-all duration-250',
-            sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0',
+            sidebarOpen ? 'visible translate-x-0' : 'invisible -translate-x-full lg:visible lg:translate-x-0',
             sidebarCollapsed ? 'lg:w-20' : 'lg:w-64',
             'lg:flex lg:flex-col',
           )}
         >
-          <Sidebar collapsed={sidebarCollapsed} onClose={() => setSidebarOpen(false)} />
+          <Sidebar collapsed={sidebarCollapsed} onClose={closeSidebar} />
         </div>
 
         {/* ── Main area ──────────────────────────────────────────────── */}
@@ -60,6 +65,19 @@ export function Layout({ children, title }: LayoutProps) {
           </main>
         </div>
       </div>
+
+      {/* ── Contextual Quick Guide Drawer ────────────────────────────── */}
+      {user && <QuickGuideDrawer />}
+
+      {/* ── Prime View Panel ─────────────────────────────────────────── */}
+      {user && (
+        <PrimeViewPanel
+          isOpen={primeView.isOpen}
+          onClose={primeView.closePrimeView}
+          userRole={user.role}
+          userId={user.id}
+        />
+      )}
     </div>
   )
 }

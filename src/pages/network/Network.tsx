@@ -2,17 +2,26 @@ import { useState, useEffect, useMemo } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   Network, Search, UserPlus, Mail, Phone,
-  Building2, User2, Trash2, Lock, Globe, Send, Check, X, FileText, Pencil, Star, TrendingUp, MapPin, ZoomIn,
-  Printer, Eye, Users
+  Building2, User2, Trash2, Lock, Globe, Send, Check, X, FileText, Star, TrendingUp, MapPin,
+  Printer, Eye, Users, Copy, LayoutGrid, List, Award, ExternalLink, ArrowRight
 } from 'lucide-react'
 
+import { EmptyState } from '@/components/common/EmptyState'
 import { Layout } from '@/components/layout/Layout'
+import { confirmAction, toast } from '@/lib/feedback'
 import { NewConnectionModal } from '@/components/network/NewConnectionModal'
+import { CompanyLogo } from '@/components/network/CompanyLogo'
 import { Pagination } from '@/components/common/Pagination'
 import clsx from 'clsx'
 import { useAuth } from '@/context/AuthContext'
 import { getClientFacingTitle } from '@/utils/reconciliation'
 import { SkeletonList } from '@/components/common/SkeletonLoader'
+import {
+  companyLogoUrl,
+  companySlug,
+  extractBusinessDomain,
+  safeExternalUrl,
+} from '@/domain/network-companies'
 
 
 interface UserTarget {
@@ -20,6 +29,15 @@ interface UserTarget {
   name: string
   role: string
   email: string
+}
+
+interface CrmContactOption {
+  id: string
+  first_name: string
+  last_name: string
+  email?: string | null
+  phone?: string | null
+  type?: string
 }
 
 
@@ -34,18 +52,27 @@ const TYPE_CONFIG: Record<string, { label: string; color: string }> = {
   colleague: { label: 'Colleague', color: 'bg-gray-100 text-gray-700' },
 }
 
+const INTRODUCTION_STATUS_LABELS: Record<string, string> = {
+  pending: 'Sent',
+  accepted: 'In progress',
+  completed: 'Completed',
+  rejected: 'Declined',
+}
+
 export function NetworkPage() {
   const navigate = useNavigate()
   const { user } = useAuth()
   const [query, setQuery] = useState('')
   const [typeFilter, setTypeFilter] = useState('')
-  const [createdByFilter, setCreatedByFilter] = useState<'all' | 'me' | string>('all')
+  const [createdByFilter, setCreatedByFilter] = useState<'all' | 'me' | string>('me')
+  const [referralCreatedByFilter, setReferralCreatedByFilter] = useState<'all' | 'me' | string>('me')
   const [users, setUsers] = useState<UserTarget[]>([])
+  const [crmContacts, setCrmContacts] = useState<CrmContactOption[]>([])
   const [connections, setConnections] = useState<any[]>([])
   const [referrals, setReferrals] = useState<any[]>([])
   const [isLoading, setIsLoading] = useState(true)
   const [isModalOpen, setIsModalOpen] = useState(false)
-  const [tab, setTab] = useState<'directory' | 'team' | 'referrals'>('directory')
+  const [tab, setTab] = useState<'brokerage' | 'directory' | 'team' | 'referrals'>('directory')
 
   interface CustomTeamMember {
 
@@ -71,6 +98,7 @@ export function NetworkPage() {
     ]
   })
   const [isTeamPreviewOpen, setIsTeamPreviewOpen] = useState(false)
+  const [copiedConnectionId, setCopiedConnectionId] = useState<string | null>(null)
 
   const saveTeamMembers = (members: CustomTeamMember[]) => {
     setCustomTeamMembers(members)
@@ -99,7 +127,7 @@ export function NetworkPage() {
   const handlePrintTeamPackage = () => {
     const printWindow = window.open('', '_blank', 'width=900,height=1100')
     if (!printWindow) {
-      alert('Please allow popups for this site to export the PDF/Print presentation.')
+      toast.warning('Please allow popups for this site to export the PDF/Print presentation.')
       return
     }
 
@@ -203,15 +231,21 @@ export function NetworkPage() {
   const [isReferralModalOpen, setIsReferralModalOpen] = useState(false)
   const [selectedConnection, setSelectedConnection] = useState<any | null>(null)
   const [enlargedImage, setEnlargedImage] = useState<string | null>(null)
+  const [browseMode, setBrowseMode] = useState<'people' | 'companies'>('people')
+  const [layoutMode, setLayoutMode] = useState<'grid' | 'list'>('grid')
+  const [sortBy, setSortBy] = useState<'recommended' | 'active' | 'name' | 'newest'>('recommended')
+  const [companies, setCompanies] = useState<any[]>([])
   const [directoryPage, setDirectoryPage] = useState(1)
   const [referralPage, setReferralPage] = useState(1)
-  const DIRECTORY_PAGE_SIZE = 9
+  const DIRECTORY_PAGE_SIZE = layoutMode === 'list' ? 24 : 18
   const REFERRAL_PAGE_SIZE = 10
   const [typeConfig, setTypeConfig] = useState<Record<string, { label: string; color: string }>>(TYPE_CONFIG)
 
   const fetchConnections = async () => {
     try {
-      const res = await fetch('/api/network')
+      const params = new URLSearchParams()
+      if (['admin', 'broker'].includes(user?.role || '')) params.set('owner', 'all')
+      const res = await fetch(`/api/network${params.size ? `?${params}` : ''}`)
       const json = await res.json()
       if (json && json.success && Array.isArray(json.data)) setConnections(json.data)
     } catch (e) {
@@ -221,9 +255,21 @@ export function NetworkPage() {
     }
   }
 
-  const fetchReferrals = async () => {
+  const fetchCompanies = async (scope: 'brokerage' | 'my' | 'all' = tab === 'brokerage' ? 'brokerage' : 'my') => {
     try {
-      const res = await fetch('/api/network/referrals')
+      const res = await fetch(`/api/network/companies?scope=${scope}`)
+      const json = await res.json()
+      if (json && json.success && Array.isArray(json.data)) setCompanies(json.data)
+    } catch (e) {
+      console.error('Failed to load network companies', e)
+    }
+  }
+
+  const fetchReferrals = async (sender = referralCreatedByFilter) => {
+    try {
+      const params = new URLSearchParams()
+      if (['admin', 'broker'].includes(user?.role || '')) params.set('sender', sender)
+      const res = await fetch(`/api/network/referrals${params.size ? `?${params}` : ''}`)
       const json = await res.json()
       if (json && json.success && Array.isArray(json.data)) setReferrals(json.data)
     } catch (e) {
@@ -234,6 +280,10 @@ export function NetworkPage() {
   useEffect(() => {
     fetchConnections()
     fetchReferrals()
+    fetch('/api/contacts?limit=100&lifecycle_stage=all&is_archived=0')
+      .then((res) => res.json())
+      .then((json) => setCrmContacts(Array.isArray(json?.data?.contacts) ? json.data.contacts : []))
+      .catch((error) => console.error('Failed to load CRM contacts for introductions', error))
     async function loadModuleSettings() {
       try {
         const res = await fetch('/api/workspace-settings?key=module_settings')
@@ -270,12 +320,6 @@ export function NetworkPage() {
   }, [])
 
   useEffect(() => {
-    if (user) {
-      setCreatedByFilter(['admin', 'broker'].includes(user.role) ? 'me' : 'all')
-    }
-  }, [user])
-
-  useEffect(() => {
     async function loadUsers() {
       if (!['admin', 'broker'].includes(user?.role || '')) {
         setUsers([])
@@ -295,12 +339,45 @@ export function NetworkPage() {
   }, [user])
 
   const handleDelete = async (id: string) => {
-    if (!confirm('Are you sure you want to delete this connection?')) return
+    if (!(await confirmAction('Are you sure you want to delete this connection?'))) return
     try {
       await fetch(`/api/network/${id}`, { method: 'DELETE' })
+      toast.success('Connection deleted.')
       fetchConnections()
     } catch (e) {
       console.error(e)
+      toast.error('Failed to delete connection.')
+    }
+  }
+
+  const handleNetworkAction = async (id: string, action: 'save' | 'share') => {
+    try {
+      const response = await fetch(`/api/network/${id}/${action}`, { method: 'POST' })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.error || 'Could not update network')
+      await fetchConnections()
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Could not update network')
+    }
+  }
+
+  const handleCopyConnection = async (connection: any) => {
+    const text = [
+      connection.name,
+      connection.title,
+      connection.company,
+      connection.email && `Email: ${connection.email}`,
+      (connection.phone || connection.telephone) && `Phone: ${connection.phone || connection.telephone}`,
+      connection.website && `Website: ${connection.website}`,
+      connection.address && `Address: ${connection.address}`,
+    ].filter(Boolean).join('\n')
+
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopiedConnectionId(connection.id)
+      window.setTimeout(() => setCopiedConnectionId(null), 1800)
+    } catch {
+      window.prompt('Copy connection details:', text)
     }
   }
 
@@ -314,22 +391,104 @@ export function NetworkPage() {
     smsUrl: string
   } | null>(null)
 
-  const filtered = useMemo(() => {
+  useEffect(() => {
+    if (tab === 'brokerage' || tab === 'directory') {
+      void fetchCompanies(tab === 'brokerage' ? 'brokerage' : 'my')
+    }
+  }, [tab, connections.length])
+
+  const scopeConnections = useMemo(() => {
     return connections.filter((c) => {
-      const q = query.toLowerCase()
-      if (q && !c.name.toLowerCase().includes(q) && !(c.title || '').toLowerCase().includes(q) && !(c.company || '').toLowerCase().includes(q)) return false
-      if (typeFilter && c.type !== typeFilter) return false
-      if (['admin', 'broker'].includes(user?.role || '') && createdByFilter !== 'all') {
-        const targetUserId = createdByFilter === 'me' ? user?.id : createdByFilter
-        if (targetUserId && c.created_by !== targetUserId) return false
+      if (tab === 'brokerage') return !c.is_private
+      const targetUserId = createdByFilter === 'me' ? user?.id : createdByFilter
+      return c.created_by === targetUserId || (targetUserId === user?.id && !!c.in_my_network)
+    })
+  }, [connections, createdByFilter, user, tab])
+
+  const categoryCounts = useMemo(() => {
+    const counts: Record<string, number> = {}
+    for (const c of scopeConnections) {
+      if (c.type) counts[c.type] = (counts[c.type] || 0) + 1
+    }
+    return counts
+  }, [scopeConnections])
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    const matched = scopeConnections.filter((c) => {
+      if (
+        q &&
+        !c.name.toLowerCase().includes(q) &&
+        !(c.title || '').toLowerCase().includes(q) &&
+        !(c.company || '').toLowerCase().includes(q) &&
+        !(c.address || '').toLowerCase().includes(q) &&
+        !(c.email || '').toLowerCase().includes(q)
+      ) {
+        return false
       }
+      if (typeFilter && c.type !== typeFilter) return false
       return true
     })
-  }, [connections, query, typeFilter, createdByFilter, user])
+
+    return [...matched].sort((a, b) => {
+      switch (sortBy) {
+        case 'name':
+          return String(a.name || '').localeCompare(String(b.name || ''))
+        case 'active':
+          return (Number(b.total_referrals || 0) - Number(a.total_referrals || 0)) || String(a.name || '').localeCompare(String(b.name || ''))
+        case 'newest':
+          return String(b.connected_at || '').localeCompare(String(a.connected_at || ''))
+        case 'recommended':
+        default: {
+          const ratingDiff = Number(b.experience_rating || 0) - Number(a.experience_rating || 0)
+          if (ratingDiff !== 0) return ratingDiff
+          const refDiff = Number(b.successful_referrals || 0) - Number(a.successful_referrals || 0)
+          if (refDiff !== 0) return refDiff
+          return String(a.name || '').localeCompare(String(b.name || ''))
+        }
+      }
+    })
+  }, [scopeConnections, query, typeFilter, sortBy])
+
+  const filteredCompanies = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    const matched = companies.filter((co) => {
+      if (
+        q &&
+        !String(co.name || '').toLowerCase().includes(q) &&
+        !String(co.domain || '').toLowerCase().includes(q) &&
+        !String(co.industry || '').toLowerCase().includes(q) &&
+        !String(co.address || '').toLowerCase().includes(q) &&
+        !String(co.description || '').toLowerCase().includes(q)
+      ) {
+        return false
+      }
+      if (typeFilter && !Array.isArray(co.types)) return false
+      if (typeFilter && !co.types.includes(typeFilter)) return false
+      return true
+    })
+
+    return [...matched].sort((a, b) => {
+      if (a.is_preferred !== b.is_preferred) return a.is_preferred ? -1 : 1
+      switch (sortBy) {
+        case 'name':
+          return String(a.name || '').localeCompare(String(b.name || ''))
+        case 'active':
+          return Number(b.total_referrals || 0) - Number(a.total_referrals || 0)
+        case 'recommended':
+        default:
+          return (
+            Number(b.people_count || 0) - Number(a.people_count || 0) ||
+            Number(b.avg_rating || 0) - Number(a.avg_rating || 0) ||
+            String(a.name || '').localeCompare(String(b.name || ''))
+          )
+      }
+    })
+  }, [companies, query, typeFilter, sortBy])
 
   useEffect(() => {
     setDirectoryPage(1)
-  }, [query, typeFilter, createdByFilter])
+  }, [query, typeFilter, createdByFilter, tab, browseMode, layoutMode, sortBy])
 
 
 
@@ -338,11 +497,17 @@ export function NetworkPage() {
     if (tab === 'referrals') setReferralPage(1)
   }, [tab])
 
-  const directoryTotalPages = Math.max(1, Math.ceil(filtered.length / DIRECTORY_PAGE_SIZE))
+  const activeItemsTotal = browseMode === 'companies' ? filteredCompanies.length : filtered.length
+  const directoryTotalPages = Math.max(1, Math.ceil(activeItemsTotal / DIRECTORY_PAGE_SIZE))
   const pagedConnections = useMemo(() => {
     const start = (directoryPage - 1) * DIRECTORY_PAGE_SIZE
     return filtered.slice(start, start + DIRECTORY_PAGE_SIZE)
-  }, [filtered, directoryPage])
+  }, [filtered, directoryPage, DIRECTORY_PAGE_SIZE])
+
+  const pagedCompanies = useMemo(() => {
+    const start = (directoryPage - 1) * DIRECTORY_PAGE_SIZE
+    return filteredCompanies.slice(start, start + DIRECTORY_PAGE_SIZE)
+  }, [filteredCompanies, directoryPage, DIRECTORY_PAGE_SIZE])
 
   const referralTotalPages = Math.max(1, Math.ceil(referrals.length / REFERRAL_PAGE_SIZE))
   const pagedReferrals = useMemo(() => {
@@ -351,12 +516,12 @@ export function NetworkPage() {
   }, [referrals, referralPage])
 
   const analytics = useMemo(() => {
-    const totalConnections = connections.length
+    const totalConnections = filtered.length
     const totalReferrals = referrals.length
     const completedReferrals = referrals.filter((r: any) => r.status === 'completed').length
     const conversionRate = totalReferrals > 0 ? Math.round((completedReferrals / totalReferrals) * 100) : 0
 
-    const ratings = connections
+    const ratings = filtered
       .map((c: any) => Number(c.experience_rating || 0))
       .filter((n: number) => n > 0)
     const avgRating = ratings.length > 0
@@ -364,7 +529,7 @@ export function NetworkPage() {
       : 0
 
     const typeCounts: Record<string, number> = {}
-    connections.forEach((c: any) => {
+    filtered.forEach((c: any) => {
       typeCounts[c.type] = (typeCounts[c.type] || 0) + 1
     })
     const topType = Object.entries(typeCounts).sort((a, b) => b[1] - a[1])[0]?.[0] || 'n/a'
@@ -377,7 +542,7 @@ export function NetworkPage() {
       avgRating,
       topType,
     }
-  }, [connections, referrals])
+  }, [filtered, referrals])
 
   if (isLoading) {
     return (
@@ -424,16 +589,17 @@ export function NetworkPage() {
     if (!selectedConnection) return
     const formData = new FormData(e.currentTarget)
     const data = Object.fromEntries(formData.entries())
-    
+    const crmContact = crmContacts.find((contact) => contact.id === String(data.crm_contact_id || ''))
+    if (!crmContact) return
+    const clientName = `${crmContact.first_name} ${crmContact.last_name}`.trim()
+
     try {
       const res = await fetch('/api/network/referrals', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           recipient_connection_id: selectedConnection.id,
-          client_name: data.client_name,
-          client_email: data.client_email,
-          client_phone: data.client_phone,
+          crm_contact_id: crmContact.id,
           referral_type: data.referral_type,
           notes: data.notes
         })
@@ -441,12 +607,11 @@ export function NetworkPage() {
       if (res.ok) {
         setIsReferralModalOpen(false)
 
-        // Build automated referral handshake manual links
-        const clientName = String(data.client_name || 'Client')
+        // Prepare optional introduction messages after the tracked event is saved.
         const vendorName = selectedConnection.name
-        const subject = encodeURIComponent(`Prime America Referral Handshake: ${clientName}`)
+        const subject = encodeURIComponent(`Prime America Client Introduction: ${clientName}`)
         const body = encodeURIComponent(
-          `Hello ${vendorName},\n\nI am introducing ${clientName} (${data.client_phone || data.client_email || 'Contact Info attached'}). They are looking for your services.\n\nNotes: ${data.notes || 'None'}\n\nBest regards,\n${user?.name || 'Prime America Agent'}`
+          `Hello ${vendorName},\n\nI am introducing ${clientName} (${crmContact.phone || crmContact.email || 'contact details available in CRM'}). They are looking for your services.\n\nNotes: ${data.notes || 'None'}\n\nBest regards,\n${user?.name || 'Prime America Agent'}`
         )
         const mailtoUrl = selectedConnection.email ? `mailto:${selectedConnection.email}?subject=${subject}&body=${body}` : '#'
         const smsUrl = selectedConnection.phone ? `sms:${selectedConnection.phone}?body=${encodeURIComponent(`Hi ${vendorName}, referring ${clientName} to you! Details: ${data.notes || ''}`)}` : '#'
@@ -472,287 +637,793 @@ export function NetworkPage() {
   return (
     <Layout title="Network">
       {/* Header */}
-      <div className="mb-6 flex items-center justify-between border-b border-gray-100 pb-5">
+      <div className="mb-6 flex flex-wrap gap-4 items-center justify-between border-b border-ws-border pb-5">
         <div className="flex items-center gap-3">
-          <div className="h-10 w-10 rounded-xl bg-amber-100 flex items-center justify-center">
-            <Network className="h-5 w-5 text-amber-600" />
+          <div className="h-10 w-10 rounded-ws-md bg-ws-primary-soft border border-ws-border flex items-center justify-center">
+            <Network className="h-5 w-5 text-ws-primary" />
           </div>
           <div>
-            <h2 className="text-xl font-bold text-gray-800">Professional Network</h2>
-            <p className="text-sm text-gray-500">Track professional B2B relations, cards, and client referrals</p>
+            <h2 className="text-xl font-bold text-ws-ink-strong">Professional Network</h2>
+            <p className="text-sm text-ws-ink-muted">Trusted partners, company portals, preferred teams, and client introductions</p>
           </div>
         </div>
 
-        {/* Sub-Tabs */}
-        <div className="flex gap-1 p-1 bg-gray-100 rounded-xl">
+        {/* Sub-Tabs — My Network default, Brokerage Network alongside */}
+        <div className="flex flex-wrap gap-1 p-1 bg-ws-muted rounded-ws-md border border-ws-border">
           <button
+            type="button"
             onClick={() => setTab('directory')}
             className={clsx(
-              'px-4 py-2 rounded-lg text-sm font-medium transition-colors',
-              tab === 'directory' ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500 hover:text-gray-700'
+              'px-3.5 py-2 rounded-ws-sm text-xs sm:text-sm font-semibold transition-colors cursor-pointer',
+              tab === 'directory' ? 'bg-ws-surface text-ws-ink-strong shadow-xs' : 'text-ws-ink-muted hover:text-ws-ink'
             )}
           >
-            B2B Directory
+            My Network
           </button>
           <button
-            onClick={() => setTab('team')}
+            type="button"
+            onClick={() => setTab('brokerage')}
             className={clsx(
-              'px-4 py-2 rounded-lg text-sm font-bold transition-colors flex items-center gap-1.5',
-              tab === 'team' ? 'bg-brand-navy text-brand-gold shadow-sm' : 'text-gray-500 hover:text-gray-700'
+              'px-3.5 py-2 rounded-ws-sm text-xs sm:text-sm font-semibold transition-colors cursor-pointer',
+              tab === 'brokerage' ? 'bg-ws-surface text-ws-ink-strong shadow-xs' : 'text-ws-ink-muted hover:text-ws-ink'
             )}
           >
-            <Users className="h-4 w-4 text-brand-gold" />
+            Brokerage Network
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('team')}
+            className={clsx(
+              'px-3.5 py-2 rounded-ws-sm text-xs sm:text-sm font-semibold transition-colors flex items-center gap-1.5 cursor-pointer',
+              tab === 'team' ? 'bg-ws-primary text-ws-primary-foreground shadow-xs' : 'text-ws-ink-muted hover:text-ws-ink'
+            )}
+          >
+            <Users className="h-3.5 w-3.5" />
             Team Builder
           </button>
           <button
+            type="button"
             onClick={() => setTab('referrals')}
             className={clsx(
-              'px-4 py-2 rounded-lg text-sm font-medium transition-colors',
-              tab === 'referrals' ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500 hover:text-gray-700'
+              'px-3.5 py-2 rounded-ws-sm text-xs sm:text-sm font-semibold transition-colors cursor-pointer',
+              tab === 'referrals' ? 'bg-ws-surface text-ws-ink-strong shadow-xs' : 'text-ws-ink-muted hover:text-ws-ink'
             )}
           >
-            Referral Exchange Board
+            Referral Tracker
           </button>
         </div>
       </div>
 
-      {tab === 'directory' && (
-        <div className="space-y-6">
-
-          {/* Analytics */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-            <div className="bg-white rounded-2xl p-4 shadow-card border border-gray-100">
-              <p className="text-2xl font-bold text-gray-800">{analytics.totalConnections}</p>
-              <p className="text-sm text-gray-500">Total Partners</p>
-            </div>
-            <div className="bg-white rounded-2xl p-4 shadow-card border border-gray-100">
-              <p className="text-2xl font-bold text-gray-800">{analytics.conversionRate}%</p>
-              <p className="text-xs font-semibold text-emerald-700 mt-0.5">
-                {referrals.filter((r: any) => r.status === 'closed' || r.status === 'converted').length} of {referrals.length} converted
+      {(tab === 'directory' || tab === 'brokerage') && (
+        <div className="space-y-4">
+          {/* Scope Heading + Inline Summary Metrics */}
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div>
+              <h3 className="text-lg font-bold text-ws-ink-strong">
+                {tab === 'brokerage' ? 'Brokerage Network' : 'My Network'}
+              </h3>
+              <p className="text-xs sm:text-sm text-ws-ink-muted">
+                {tab === 'brokerage'
+                  ? 'Explore vetted brokerage partners and companies. Click any person or company to open their portal.'
+                  : 'Your saved specialists and private contacts. Click any profile to call, email, or introduce a client.'}
               </p>
             </div>
-            <div className="bg-white rounded-2xl p-4 shadow-card border border-gray-100">
-              <p className="text-2xl font-bold text-gray-800">{analytics.avgRating > 0 ? analytics.avgRating : '—'}</p>
-              <p className="text-sm text-gray-500">Avg Experience Rating</p>
-            </div>
-            <div className="bg-white rounded-2xl p-4 shadow-card border border-gray-100">
-              <p className="text-2xl font-bold text-gray-800 capitalize">{analytics.topType === 'n/a' ? '—' : analytics.topType}</p>
-              <p className="text-sm text-gray-500">Top Partner Type</p>
+            <div className="flex items-center gap-3 text-xs text-ws-ink-muted">
+              <span className="font-semibold text-ws-ink-secondary tabular-nums">
+                {scopeConnections.length} {scopeConnections.length === 1 ? 'person' : 'people'}
+              </span>
+              <span>•</span>
+              <span className="font-semibold text-ws-ink-secondary tabular-nums">
+                {companies.length} {companies.length === 1 ? 'company' : 'companies'}
+              </span>
+              {analytics.avgRating > 0 && (
+                <>
+                  <span>•</span>
+                  <span className="inline-flex items-center gap-1 font-semibold text-amber-700">
+                    <Star className="h-3 w-3 fill-amber-400 text-amber-500" /> {analytics.avgRating} avg
+                  </span>
+                </>
+              )}
             </div>
           </div>
 
-          {/* Stats */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-            {[
-              { type: 'broker', label: 'Brokers' },
-              { type: 'attorney', label: 'Attorneys' },
-              { type: 'inspector', label: 'Inspectors' },
-              { type: 'mortgage', label: 'Lenders' },
-            ].map((s) => {
-              const cfg = typeConfig[s.type] || TYPE_CONFIG[s.type]
+          {/* Search-First Command Toolbar */}
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex-1 min-w-[220px] flex items-center gap-2 bg-ws-surface border border-ws-border-input rounded-ws-md px-3.5 py-2 shadow-2xs focus-within:ring-2 focus-within:ring-ws-ring">
+              <Search className="h-4 w-4 text-ws-ink-muted flex-shrink-0" />
+              <input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder={
+                  browseMode === 'companies'
+                    ? 'Search companies, domains, industries, or locations…'
+                    : 'Search people, companies, specialties, or cities…'
+                }
+                className="flex-1 bg-transparent text-sm text-ws-ink placeholder:text-ws-ink-muted focus:outline-none min-w-0"
+              />
+              {query && (
+                <button
+                  type="button"
+                  onClick={() => setQuery('')}
+                  aria-label="Clear search"
+                  className="text-ws-ink-muted hover:text-ws-ink cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+
+            {/* People | Companies Switcher */}
+            <div className="inline-flex items-center rounded-ws-md border border-ws-border bg-ws-muted p-1">
+              <button
+                type="button"
+                onClick={() => setBrowseMode('people')}
+                className={clsx(
+                  'inline-flex items-center gap-1.5 rounded-ws-sm px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer',
+                  browseMode === 'people' ? 'bg-ws-surface text-ws-ink-strong shadow-xs' : 'text-ws-ink-muted hover:text-ws-ink'
+                )}
+              >
+                <User2 className="h-3.5 w-3.5" />
+                People
+                <span className="text-[10px] text-ws-ink-muted tabular-nums">({filtered.length})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setBrowseMode('companies')}
+                className={clsx(
+                  'inline-flex items-center gap-1.5 rounded-ws-sm px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer',
+                  browseMode === 'companies' ? 'bg-ws-surface text-ws-ink-strong shadow-xs' : 'text-ws-ink-muted hover:text-ws-ink'
+                )}
+              >
+                <Building2 className="h-3.5 w-3.5" />
+                Companies
+                <span className="text-[10px] text-ws-ink-muted tabular-nums">({filteredCompanies.length})</span>
+              </button>
+            </div>
+
+            {/* Sort */}
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as any)}
+              aria-label="Sort directory"
+              className="rounded-ws-md border border-ws-border-input bg-ws-surface px-3 py-2 text-xs font-semibold text-ws-ink-secondary focus:outline-none focus:ring-2 focus:ring-ws-ring cursor-pointer"
+            >
+              <option value="recommended">Top Rated</option>
+              <option value="active">Most Introductions</option>
+              <option value="name">Name (A–Z)</option>
+              {browseMode === 'people' && <option value="newest">Recently Added</option>}
+            </select>
+
+            {tab === 'directory' && browseMode === 'people' && ['admin', 'broker'].includes(user?.role || '') && (
+              <select
+                value={createdByFilter}
+                onChange={(e) => setCreatedByFilter(e.target.value)}
+                aria-label="Filter by network owner"
+                className="rounded-ws-md border border-ws-border-input bg-ws-surface px-3 py-2 text-xs font-semibold text-ws-ink-secondary focus:outline-none focus:ring-2 focus:ring-ws-ring cursor-pointer"
+              >
+                <option value="me">My network</option>
+                {users.map((u) => (
+                  <option key={u.id} value={u.id}>{u.name}</option>
+                ))}
+              </select>
+            )}
+
+            {/* Grid | List Layout Toggle */}
+            <div className="inline-flex items-center rounded-ws-md border border-ws-border bg-ws-muted p-1">
+              <button
+                type="button"
+                onClick={() => setLayoutMode('grid')}
+                aria-label="Card grid view"
+                title="Card grid view"
+                className={clsx(
+                  'rounded-ws-sm p-1.5 transition-colors cursor-pointer',
+                  layoutMode === 'grid' ? 'bg-ws-surface text-ws-ink-strong shadow-xs' : 'text-ws-ink-muted hover:text-ws-ink'
+                )}
+              >
+                <LayoutGrid className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setLayoutMode('list')}
+                aria-label="Compact list view"
+                title="Compact list view"
+                className={clsx(
+                  'rounded-ws-sm p-1.5 transition-colors cursor-pointer',
+                  layoutMode === 'list' ? 'bg-ws-surface text-ws-ink-strong shadow-xs' : 'text-ws-ink-muted hover:text-ws-ink'
+                )}
+              >
+                <List className="h-4 w-4" />
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setIsModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-ws-md bg-ws-primary px-4 py-2 text-xs sm:text-sm font-semibold text-ws-primary-foreground hover:bg-ws-primary-hover shadow-xs transition-colors cursor-pointer"
+            >
+              <UserPlus className="h-4 w-4" />
+              Add Connection
+            </button>
+          </div>
+
+          {/* Interactive Category Filter Pills */}
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-hide">
+            <button
+              type="button"
+              onClick={() => setTypeFilter('')}
+              className={clsx(
+                'flex-shrink-0 inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer',
+                typeFilter === ''
+                  ? 'border-ws-primary bg-ws-primary text-ws-primary-foreground'
+                  : 'border-ws-border bg-ws-surface text-ws-ink-secondary hover:bg-ws-hover'
+              )}
+            >
+              <span>All</span>
+              <span className={clsx('text-[10px] tabular-nums', typeFilter === '' ? 'opacity-80' : 'text-ws-ink-muted')}>
+                {scopeConnections.length}
+              </span>
+            </button>
+            {Object.entries(typeConfig).map(([key, cfg]) => {
+              const count = categoryCounts[key] || 0
+              const active = typeFilter === key
               return (
-                <div key={s.type} className="bg-white rounded-2xl p-4 shadow-card border border-gray-100">
-                  <p className="text-2xl font-bold text-gray-800">
-                    {connections.filter((c: any) => c.type === s.type).length}
-                  </p>
-                  <p className="text-sm text-gray-500">{s.label}</p>
-                  <span className={`inline-flex mt-2 text-xs rounded-full px-2 py-0.5 font-medium ${cfg?.color || 'bg-gray-100'}`}>
-                    {cfg?.label || s.label}
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setTypeFilter(active ? '' : key)}
+                  className={clsx(
+                    'flex-shrink-0 inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer',
+                    active
+                      ? 'border-ws-primary bg-ws-primary text-ws-primary-foreground'
+                      : 'border-ws-border bg-ws-surface text-ws-ink-secondary hover:bg-ws-hover'
+                  )}
+                >
+                  <span>{cfg.label}</span>
+                  <span className={clsx('text-[10px] tabular-nums', active ? 'opacity-80' : 'text-ws-ink-muted')}>
+                    {count}
                   </span>
-                </div>
+                </button>
               )
             })}
           </div>
 
-
-            {/* Toolbar */}
-            <div className="flex flex-wrap items-center gap-3 mb-5">
-              <div className="flex-1 min-w-[200px] flex items-center gap-2 bg-white border border-gray-200 rounded-xl px-4 py-2.5">
-                <Search className="h-4 w-4 text-gray-400" />
-                <input
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Search network directory…"
-                  className="flex-1 text-sm focus:outline-none"
-                />
+          {/* Directory Results: People OR Companies */}
+          {browseMode === 'companies' ? (
+            filteredCompanies.length === 0 ? (
+              <div className="rounded-ws-lg border border-ws-border bg-ws-surface py-16 px-6 text-center shadow-2xs">
+                <Building2 className="h-12 w-12 mx-auto mb-3 text-ws-ink-muted opacity-40" />
+                <h3 className="text-base font-bold text-ws-ink-strong">No companies match your filters</h3>
+                <p className="text-sm text-ws-ink-muted mt-1 max-w-md mx-auto">
+                  Companies appear automatically whenever connections list a firm name.
+                </p>
               </div>
-
-              <select
-                value={typeFilter}
-                onChange={(e) => setTypeFilter(e.target.value)}
-                className="bg-white border border-gray-200 rounded-xl px-3 py-2.5 text-sm focus:outline-none bg-white"
-              >
-                <option value="">All Types</option>
-                {Object.entries(typeConfig).map(([k, v]) => (
-                  <option key={k} value={k}>{v.label}</option>
-                ))}
-              </select>
-
-              {['admin', 'broker'].includes(user?.role || '') && (
-                <select
-                  value={createdByFilter}
-                  onChange={(e) => setCreatedByFilter(e.target.value)}
-                  className="bg-white border border-gray-200 rounded-xl px-3 py-2.5 text-sm focus:outline-none bg-white"
-                >
-                  <option value="me">Created by me</option>
-                  <option value="all">All users</option>
-                  {users.map((u) => (
-                    <option key={u.id} value={u.id}>{u.name}</option>
-                  ))}
-                </select>
-              )}
-
-              <button onClick={() => setIsModalOpen(true)} className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-brand-navy text-white text-sm font-semibold hover:bg-brand-navy-light transition-colors">
-                <UserPlus className="h-4 w-4" />
-                Add Connection
-              </button>
-            </div>
-
-
-            {/* Grid */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-              {pagedConnections.map((conn) => {
-                const cfg = typeConfig[conn.type] || { label: conn.type.split('_').map((w: string) => w.charAt(0).toUpperCase() + w.slice(1)).join(' '), color: 'bg-gray-100 text-gray-600' }
-              return (
-                <div key={conn.id} className="bg-white rounded-2xl shadow-card border border-gray-100 p-5 hover:shadow-card-hover transition-shadow flex flex-col justify-between">
-                  <div>
-                    <div className="flex items-start gap-4 mb-3">
-                      <div
-                        className="h-12 w-12 rounded-full bg-brand-navy/10 flex items-center justify-center flex-shrink-0 overflow-hidden cursor-pointer relative group"
-                        onClick={() => conn.picture_url && setEnlargedImage(conn.picture_url)}
-                        title={conn.picture_url ? 'Click to enlarge' : undefined}
-                      >
-                        {conn.picture_url ? (
-                          <>
-                            <img src={conn.picture_url} alt={conn.name} className="h-full w-full object-cover" />
-                            <div className="absolute inset-0 bg-black/0 group-hover:bg-black/20 transition-all flex items-center justify-center">
-                              <ZoomIn className="h-3.5 w-3.5 text-white opacity-0 group-hover:opacity-100 transition-opacity" />
+            ) : layoutMode === 'list' ? (
+              <div className="rounded-ws-lg border border-ws-border bg-ws-surface overflow-hidden shadow-2xs">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-sm min-w-[680px]">
+                    <thead className="bg-ws-subtle border-b border-ws-border text-xs text-ws-ink-subtle">
+                      <tr>
+                        <th className="px-4 py-3 font-semibold">Company</th>
+                        <th className="px-4 py-3 font-semibold">Specialty</th>
+                        <th className="px-4 py-3 font-semibold">Contacts</th>
+                        <th className="px-4 py-3 font-semibold">Rating</th>
+                        <th className="px-4 py-3 font-semibold text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-ws-border-subtle">
+                      {pagedCompanies.map((co) => {
+                        const web = safeExternalUrl(co.website)
+                        return (
+                          <tr
+                            key={co.slug}
+                            onClick={() => navigate(`/network/companies/${encodeURIComponent(co.slug)}`)}
+                            className="hover:bg-ws-subtle cursor-pointer transition-colors"
+                          >
+                            <td className="px-4 py-3">
+                              <div className="flex items-center gap-3 min-w-0">
+                                <CompanyLogo name={co.name} logoUrl={co.logo_url} size="sm" />
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-2">
+                                    <span className="font-bold text-ws-ink-strong truncate">{co.name}</span>
+                                    {co.is_preferred && (
+                                      <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-50 border border-amber-200 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
+                                        <Award className="h-2.5 w-2.5" /> Preferred
+                                      </span>
+                                    )}
+                                  </div>
+                                  {co.domain && <p className="text-xs text-ws-ink-muted truncate">{co.domain}</p>}
+                                </div>
+                              </div>
+                            </td>
+                            <td className="px-4 py-3 text-xs text-ws-ink-secondary capitalize">
+                              {(co.industry || co.types?.[0] || 'Partner').replace(/_/g, ' ')}
+                            </td>
+                            <td className="px-4 py-3 text-xs font-semibold text-ws-ink-secondary tabular-nums">
+                              {co.people_count} {co.people_count === 1 ? 'contact' : 'contacts'}
+                            </td>
+                            <td className="px-4 py-3 text-xs font-semibold text-amber-700 tabular-nums">
+                              {co.avg_rating > 0 ? `★ ${co.avg_rating}` : '—'}
+                            </td>
+                            <td className="px-4 py-3 text-right">
+                              <div className="inline-flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+                                {web && (
+                                  <a
+                                    href={web}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="rounded-ws-xs border border-ws-border px-2.5 py-1 text-xs font-semibold text-ws-ink-secondary hover:bg-ws-hover"
+                                  >
+                                    Website
+                                  </a>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => navigate(`/network/companies/${encodeURIComponent(co.slug)}`)}
+                                  className="inline-flex items-center gap-1 rounded-ws-xs px-2.5 py-1 text-xs font-semibold text-ws-link hover:bg-ws-hover cursor-pointer"
+                                >
+                                  Open <ArrowRight className="h-3 w-3" />
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {pagedCompanies.map((co) => {
+                  const web = safeExternalUrl(co.website)
+                  return (
+                    <div
+                      key={co.slug}
+                      onClick={() => navigate(`/network/companies/${encodeURIComponent(co.slug)}`)}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault()
+                          navigate(`/network/companies/${encodeURIComponent(co.slug)}`)
+                        }
+                      }}
+                      className="group rounded-ws-lg border border-ws-border bg-ws-surface p-5 shadow-2xs hover:border-ws-primary/50 hover:shadow-md transition-all cursor-pointer flex flex-col justify-between gap-4"
+                    >
+                      <div>
+                        <div className="flex items-start gap-3">
+                          <CompanyLogo name={co.name} logoUrl={co.logo_url} size="md" />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <h4 className="font-bold text-ws-ink-strong group-hover:text-ws-link truncate">
+                                {co.name}
+                              </h4>
+                              {co.is_preferred && (
+                                <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-50 border border-amber-200 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                                  <Award className="h-2.5 w-2.5" /> Preferred
+                                </span>
+                              )}
                             </div>
-                          </>
-                        ) : (
-                          <User2 className="h-6 w-6 text-brand-navy" />
-                        )}
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <p className="font-semibold text-gray-800 truncate">{conn.name}</p>
-                          {conn.is_private ? (
-                            <span title="Private to creator"><Lock className="h-3.5 w-3.5 text-gray-400" /></span>
-                          ) : (
-                            <span title="Shared with workspace"><Globe className="h-3.5 w-3.5 text-gray-300" /></span>
-                          )}
+                            <p className="text-xs text-ws-ink-muted truncate mt-0.5 capitalize">
+                              {(co.industry || co.types?.[0] || 'Partner').replace(/_/g, ' ')}
+                              {co.domain ? ` · ${co.domain}` : ''}
+                            </p>
+                          </div>
                         </div>
-                        <p className="text-xs text-gray-500 truncate">{conn.title}</p>
-                        {conn.company && (
-                          <p className="text-xs text-gray-400 flex items-center gap-1 mt-0.5">
-                            <Building2 className="h-3 w-3" /> {conn.company}
+
+                        {co.description && (
+                          <p className="mt-3 text-xs text-ws-ink-secondary line-clamp-2 leading-relaxed">
+                            {co.description}
                           </p>
                         )}
                       </div>
-                      <span className={`flex-shrink-0 text-xs font-medium rounded-full px-2 py-0.5 ${cfg.color}`}>
-                        {cfg.label}
-                      </span>
-                    </div>
 
-                    {conn.business_card_key && (
-                      <div
-                        className="mb-4 rounded-xl border border-gray-100 overflow-hidden bg-gray-50 max-h-28 flex items-center justify-center cursor-pointer hover:border-gray-300 transition-colors relative group"
-                        onClick={() => setEnlargedImage(conn.business_card_key)}
-                        title="Click to enlarge"
-                      >
-                        <img src={conn.business_card_key} alt="Business Card" className="max-h-24 w-full object-contain" />
-                        <div className="absolute inset-0 bg-black/0 group-hover:bg-black/10 transition-all flex items-center justify-center">
-                          <ZoomIn className="h-4 w-4 text-gray-600 opacity-0 group-hover:opacity-100 transition-opacity" />
+                      <div className="flex items-center justify-between gap-2 border-t border-ws-border-subtle pt-3 text-xs">
+                        <div className="flex items-center gap-3 text-ws-ink-muted">
+                          <span className="font-semibold text-ws-ink-secondary tabular-nums">
+                            {co.people_count} {co.people_count === 1 ? 'contact' : 'contacts'}
+                          </span>
+                          {co.avg_rating > 0 && (
+                            <span className="inline-flex items-center gap-0.5 font-semibold text-amber-700">
+                              <Star className="h-3 w-3 fill-amber-400 text-amber-500" /> {co.avg_rating}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+                          {web && (
+                            <a
+                              href={web}
+                              target="_blank"
+                              rel="noreferrer"
+                              title="Visit website"
+                              className="p-1.5 rounded-ws-xs text-ws-ink-muted hover:bg-ws-hover hover:text-ws-link"
+                            >
+                              <ExternalLink className="h-3.5 w-3.5" />
+                            </a>
+                          )}
+                          <span className="font-semibold text-ws-link group-hover:underline">
+                            View →
+                          </span>
                         </div>
                       </div>
-                    )}
+                    </div>
+                  )
+                })}
+              </div>
+            )
+          ) : filtered.length === 0 ? (
+            query.trim() || typeFilter !== 'all' ? (
+              <EmptyState
+                icon={Search}
+                tone="filtered"
+                title="No partners match your search"
+                description="Clear your search or category filter to see more professionals."
+                ctaLabel="Clear filters"
+                onCTA={() => {
+                  setQuery('')
+                  setTypeFilter('all')
+                }}
+                secondaryCtaLabel="Add Connection"
+                onSecondaryCTA={() => setIsModalOpen(true)}
+              />
+            ) : (
+              <EmptyState
+                icon={Network}
+                title={
+                  tab === 'directory'
+                    ? 'Build your personal partner network'
+                    : 'No brokerage partners added yet'
+                }
+                description="Keep trusted attorneys, lenders, title agents, and inspectors ready for instant client introductions."
+                highlights={[
+                  'One-click client referral cards',
+                  'Shared company portals & ratings',
+                  'Private or brokerage-wide access',
+                ]}
+                ctaLabel="Add your first partner"
+                onCTA={() => setIsModalOpen(true)}
+                secondaryCtaLabel={
+                  tab === 'directory' ? 'Browse Brokerage Network' : undefined
+                }
+                onSecondaryCTA={
+                  tab === 'directory' ? () => setTab('brokerage') : undefined
+                }
+              />
+            )
+          ) : layoutMode === 'list' ? (
+            <div className="rounded-ws-lg border border-ws-border bg-ws-surface overflow-hidden shadow-2xs">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm min-w-[740px]">
+                  <thead className="bg-ws-subtle border-b border-ws-border text-xs text-ws-ink-subtle">
+                    <tr>
+                      <th className="px-4 py-3 font-semibold">Professional</th>
+                      <th className="px-4 py-3 font-semibold">Company</th>
+                      <th className="px-4 py-3 font-semibold">Category</th>
+                      <th className="px-4 py-3 font-semibold">Rating</th>
+                      <th className="px-4 py-3 font-semibold text-right">Quick Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-ws-border-subtle">
+                    {pagedConnections.map((conn) => {
+                      const cfg = typeConfig[conn.type] || {
+                        label: conn.type.split('_').map((w: string) => w.charAt(0).toUpperCase() + w.slice(1)).join(' '),
+                        color: 'bg-ws-muted text-ws-ink-subtle',
+                      }
+                      const slug = companySlug(conn.company)
+                      const dial = conn.phone || conn.telephone
+                      return (
+                        <tr
+                          key={conn.id}
+                          onClick={() => navigate(`/network/${conn.id}`)}
+                          className="hover:bg-ws-subtle cursor-pointer transition-colors group"
+                        >
+                          <td className="px-4 py-3">
+                            <div className="flex items-center gap-3 min-w-0">
+                              <div className="h-9 w-9 rounded-full bg-ws-primary-soft border border-ws-border flex items-center justify-center overflow-hidden flex-shrink-0">
+                                {conn.picture_url ? (
+                                  <img src={conn.picture_url} alt={conn.name} className="h-full w-full object-cover" />
+                                ) : (
+                                  <User2 className="h-4 w-4 text-ws-primary" />
+                                )}
+                              </div>
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="font-bold text-ws-ink-strong group-hover:text-ws-link truncate">
+                                    {conn.name}
+                                  </span>
+                                  {conn.is_private ? (
+                                    <Lock className="h-3 w-3 text-ws-ink-muted flex-shrink-0" />
+                                  ) : (
+                                    <Globe className="h-3 w-3 text-ws-ink-muted/60 flex-shrink-0" />
+                                  )}
+                                </div>
+                                {conn.title && <p className="text-xs text-ws-ink-muted truncate">{conn.title}</p>}
+                              </div>
+                            </div>
+                          </td>
+                          <td className="px-4 py-3">
+                            {conn.company && slug ? (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  navigate(`/network/companies/${encodeURIComponent(slug)}`)
+                                }}
+                                className="inline-flex items-center gap-1.5 text-xs font-semibold text-ws-link hover:underline cursor-pointer"
+                              >
+                                <Building2 className="h-3.5 w-3.5 text-ws-ink-muted" />
+                                <span className="truncate max-w-[180px]">{conn.company}</span>
+                              </button>
+                            ) : (
+                              <span className="text-xs text-ws-ink-muted">—</span>
+                            )}
+                          </td>
+                          <td className="px-4 py-3">
+                            <span className={`inline-flex text-[11px] font-semibold rounded-full px-2.5 py-0.5 ${cfg.color}`}>
+                              {cfg.label}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3 text-xs font-semibold text-amber-700 tabular-nums">
+                            {Number(conn.experience_rating || 0) > 0 ? `★ ${conn.experience_rating}` : '—'}
+                          </td>
+                          <td className="px-4 py-3 text-right">
+                            <div className="inline-flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+                              {dial && (
+                                <a
+                                  href={`tel:${dial}`}
+                                  title={`Call ${dial}`}
+                                  className="p-1.5 rounded-ws-xs border border-ws-border text-ws-ink-secondary hover:bg-ws-hover"
+                                >
+                                  <Phone className="h-3.5 w-3.5" />
+                                </a>
+                              )}
+                              {conn.email && (
+                                <a
+                                  href={`mailto:${conn.email}`}
+                                  title={`Email ${conn.email}`}
+                                  className="p-1.5 rounded-ws-xs border border-ws-border text-ws-ink-secondary hover:bg-ws-hover"
+                                >
+                                  <Mail className="h-3.5 w-3.5" />
+                                </a>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedConnection(conn)
+                                  setIsReferralModalOpen(true)
+                                }}
+                                className="rounded-ws-xs border border-ws-border px-2.5 py-1 text-xs font-semibold text-ws-link hover:bg-ws-hover cursor-pointer"
+                              >
+                                Introduce
+                              </button>
+                              {tab === 'brokerage' && conn.created_by !== user?.id && (
+                                <button
+                                  type="button"
+                                  disabled={!!conn.in_my_network}
+                                  onClick={() => void handleNetworkAction(conn.id, 'save')}
+                                  className="rounded-ws-xs bg-ws-success-soft px-2.5 py-1 text-xs font-semibold text-ws-success disabled:opacity-50 cursor-pointer"
+                                >
+                                  {conn.in_my_network ? 'Saved' : 'Save'}
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {pagedConnections.map((conn) => {
+                const cfg = typeConfig[conn.type] || {
+                  label: conn.type.split('_').map((w: string) => w.charAt(0).toUpperCase() + w.slice(1)).join(' '),
+                  color: 'bg-ws-muted text-ws-ink-subtle',
+                }
+                const slug = companySlug(conn.company)
+                const domain = extractBusinessDomain(conn.website, conn.email)
+                const logoUrl = companyLogoUrl(domain, null)
+                const dial = conn.phone || conn.telephone
+                const webHref = safeExternalUrl(conn.website)
 
-                    <div className="space-y-1.5 border-t border-gray-100 pt-3">
-                      <a href={`mailto:${conn.email}`} className="flex items-center gap-2 text-xs text-gray-500 hover:text-brand-navy transition-colors">
-                        <Mail className="h-3.5 w-3.5 text-gray-400" /> {conn.email || 'No email'}
-                      </a>
-                      {conn.phone && (
-                        <a href={`tel:${conn.phone}`} className="flex items-center gap-2 text-xs text-gray-500 hover:text-brand-navy transition-colors">
-                          <Phone className="h-3.5 w-3.5 text-gray-400" /> {conn.phone}
-                        </a>
+                return (
+                  <div
+                    key={conn.id}
+                    onClick={() => navigate(`/network/${conn.id}`)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault()
+                        navigate(`/network/${conn.id}`)
+                      }
+                    }}
+                    className="group bg-ws-surface rounded-ws-lg border border-ws-border p-5 shadow-2xs hover:border-ws-primary/50 hover:shadow-md transition-all cursor-pointer flex flex-col justify-between gap-4"
+                  >
+                    <div>
+                      {/* Card Top: Avatar + Name/Title + Category */}
+                      <div className="flex items-start gap-3.5">
+                        <div className="h-12 w-12 rounded-full bg-ws-primary-soft border border-ws-border flex items-center justify-center flex-shrink-0 overflow-hidden">
+                          {conn.picture_url ? (
+                            <img src={conn.picture_url} alt={conn.name} className="h-full w-full object-cover" />
+                          ) : (
+                            <User2 className="h-6 w-6 text-ws-primary" />
+                          )}
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <p className="font-bold text-ws-ink-strong group-hover:text-ws-link truncate text-sm">
+                              {conn.name}
+                            </p>
+                            {conn.is_private ? (
+                              <span title="Private to creator"><Lock className="h-3 w-3 text-ws-ink-muted flex-shrink-0" /></span>
+                            ) : (
+                              <span title="Shared with Brokerage"><Globe className="h-3 w-3 text-ws-ink-muted/60 flex-shrink-0" /></span>
+                            )}
+                          </div>
+                          <p className="text-xs text-ws-ink-muted truncate mt-0.5">
+                            {conn.title || cfg.label}
+                          </p>
+                          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                            <span className={`inline-flex text-[10px] font-semibold rounded-full px-2 py-0.5 ${cfg.color}`}>
+                              {cfg.label}
+                            </span>
+                            {Number(conn.experience_rating || 0) > 0 && (
+                              <span className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-amber-700">
+                                <Star className="h-3 w-3 fill-amber-400 text-amber-500" />
+                                {conn.experience_rating}
+                              </span>
+                            )}
+                            {Number(conn.total_referrals || 0) > 0 && (
+                              <span className="inline-flex items-center gap-0.5 text-[11px] text-ws-success font-medium">
+                                <TrendingUp className="h-3 w-3" />
+                                {conn.successful_referrals || 0}/{conn.total_referrals}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Clickable Company Link */}
+                      {conn.company && slug && (
+                        <div className="mt-3.5">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              navigate(`/network/companies/${encodeURIComponent(slug)}`)
+                            }}
+                            className="inline-flex items-center gap-2 rounded-ws-sm border border-ws-border bg-ws-subtle px-2.5 py-1.5 text-xs font-semibold text-ws-ink-secondary hover:border-ws-primary/40 hover:text-ws-link transition-colors max-w-full cursor-pointer"
+                          >
+                            <CompanyLogo name={conn.company} logoUrl={logoUrl} size="xs" />
+                            <span className="truncate">{conn.company}</span>
+                          </button>
+                        </div>
                       )}
-                      {conn.telephone && conn.telephone !== conn.phone && (
-                        <p className="flex items-center gap-2 text-xs text-gray-500">
-                          <Phone className="h-3.5 w-3.5 text-gray-400" /> Tel: {conn.telephone}
-                        </p>
-                      )}
-                      {conn.fax && <p className="text-xs text-gray-500">Fax: {conn.fax}</p>}
-                      {conn.website && (
-                        <a href={conn.website} target="_blank" rel="noreferrer" className="text-xs text-blue-600 hover:underline">{conn.website}</a>
-                      )}
-                      {conn.poi && <p className="text-xs text-gray-500">POC: {conn.poi}</p>}
-                      {conn.address && (
-                        <p className="flex items-center gap-2 text-xs text-gray-500">
-                          <MapPin className="h-3.5 w-3.5 text-gray-400" /> {conn.address}
-                        </p>
-                      )}
-                      {Number(conn.experience_rating || 0) > 0 && (
-                        <p className="text-xs text-amber-700 font-medium inline-flex items-center gap-1">
-                          <Star className="h-3 w-3" /> Experience: {conn.experience_rating}/5
-                        </p>
-                      )}
-                      {(Number(conn.successful_referrals || 0) > 0 || Number(conn.total_referrals || 0) > 0) && (
-                        <p className="text-xs text-emerald-700 inline-flex items-center gap-1">
-                          <TrendingUp className="h-3 w-3" /> Success: {conn.successful_referrals || 0}/{conn.total_referrals || 0}
-                        </p>
+
+                      {/* Compact Location / Website Meta */}
+                      {(conn.address || webHref) && (
+                        <div className="mt-3 space-y-1 text-xs text-ws-ink-muted">
+                          {conn.address && (
+                            <p className="flex items-center gap-1.5 truncate">
+                              <MapPin className="h-3 w-3 flex-shrink-0" />
+                              <span className="truncate">{conn.address}</span>
+                            </p>
+                          )}
+                        </div>
                       )}
                     </div>
-                  </div>
 
-                  <div className="mt-4 pt-3 border-t border-gray-100 flex items-center justify-between">
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        onClick={() => { setSelectedConnection(conn); setIsReferralModalOpen(true); }}
-                        className="inline-flex items-center gap-1.5 text-xs text-blue-600 hover:text-blue-800 font-semibold transition-colors bg-blue-50 px-2.5 py-1.5 rounded-lg"
-                      >
-                        <Send className="h-3 w-3" /> Refer Client
-                      </button>
-                      <button
-                        onClick={() => navigate(`/network/${conn.id}`)}
-                        className="text-gray-500 hover:text-gray-700 p-1.5 rounded-lg hover:bg-gray-100 transition-colors"
-                        title="View details"
-                      >
-                        <Pencil className="h-4 w-4" />
-                      </button>
-                      <button 
-                        onClick={() => handleDelete(conn.id)}
-                        className="text-gray-400 hover:text-red-500 p-1.5 rounded-lg hover:bg-red-50 transition-colors"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
+                    {/* Quick Action Footer */}
+                    <div
+                      className="pt-3 border-t border-ws-border-subtle flex items-center justify-between gap-2"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <div className="flex items-center gap-1.5">
+                        {dial && (
+                          <a
+                            href={`tel:${dial}`}
+                            title={`Call ${dial}`}
+                            className="inline-flex items-center gap-1 rounded-ws-xs border border-ws-border bg-ws-surface px-2 py-1.5 text-[11px] font-semibold text-ws-ink-secondary hover:bg-ws-hover"
+                          >
+                            <Phone className="h-3 w-3" /> Call
+                          </a>
+                        )}
+                        {conn.email && (
+                          <a
+                            href={`mailto:${conn.email}`}
+                            title={`Email ${conn.email}`}
+                            className="inline-flex items-center gap-1 rounded-ws-xs border border-ws-border bg-ws-surface px-2 py-1.5 text-[11px] font-semibold text-ws-ink-secondary hover:bg-ws-hover"
+                          >
+                            <Mail className="h-3 w-3" /> Email
+                          </a>
+                        )}
+                        {webHref && (
+                          <a
+                            href={webHref}
+                            target="_blank"
+                            rel="noreferrer"
+                            title="Visit website"
+                            className="p-1.5 rounded-ws-xs border border-ws-border bg-ws-surface text-ws-ink-secondary hover:bg-ws-hover"
+                          >
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1">
+                        {tab === 'brokerage' && conn.created_by !== user?.id && (
+                          <button
+                            type="button"
+                            disabled={!!conn.in_my_network}
+                            onClick={() => void handleNetworkAction(conn.id, 'save')}
+                            className="rounded-ws-xs bg-ws-success-soft px-2 py-1.5 text-[11px] font-semibold text-ws-success disabled:opacity-50 cursor-pointer"
+                          >
+                            {conn.in_my_network ? 'Saved' : '+ My Network'}
+                          </button>
+                        )}
+                        {!!conn.is_private && ['admin', 'broker'].includes(user?.role || '') && (
+                          <button
+                            type="button"
+                            onClick={() => void handleNetworkAction(conn.id, 'share')}
+                            title="Share to Brokerage Network"
+                            className="rounded-ws-xs bg-ws-success-soft px-2 py-1.5 text-[11px] font-semibold text-ws-success cursor-pointer"
+                          >
+                            Share
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedConnection(conn)
+                            setIsReferralModalOpen(true)
+                          }}
+                          title="Create client introduction"
+                          className="p-1.5 rounded-ws-xs text-ws-link hover:bg-ws-hover cursor-pointer"
+                        >
+                          <Send className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyConnection(conn)}
+                          title="Copy contact details"
+                          className="p-1.5 rounded-ws-xs text-ws-ink-muted hover:bg-ws-hover hover:text-ws-ink cursor-pointer"
+                        >
+                          {copiedConnectionId === conn.id ? (
+                            <Check className="h-3.5 w-3.5 text-ws-success" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                        {['admin', 'broker'].includes(user?.role || '') && (
+                          <button
+                            type="button"
+                            onClick={() => void handleDelete(conn.id)}
+                            title="Delete connection"
+                            className="p-1.5 rounded-ws-xs text-ws-ink-muted hover:bg-ws-danger-soft hover:text-ws-danger cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
-                </div>
-              )
-            })}
-          </div>
+                )
+              })}
+            </div>
+          )}
 
-          {filtered.length > 0 && (
+          {activeItemsTotal > 0 && (
             <Pagination
               page={directoryPage}
               totalPages={directoryTotalPages}
-              totalItems={filtered.length}
+              totalItems={activeItemsTotal}
               pageSize={DIRECTORY_PAGE_SIZE}
               onPageChange={setDirectoryPage}
-              className="mt-4 border border-gray-100 bg-white rounded-xl px-4 py-3 flex items-center justify-between text-xs text-gray-500"
+              className="mt-4 border border-ws-border bg-ws-surface rounded-ws-md px-4 py-3 flex items-center justify-between text-xs text-ws-ink-muted"
             />
-          )}
-
-          {filtered.length === 0 && (
-            <div className="text-center py-20 bg-white rounded-2xl border border-gray-100 shadow-card">
-              <Network className="h-16 w-16 mx-auto mb-4 text-brand-navy opacity-20 animate-pulse" />
-              <h3 className="text-lg font-semibold text-gray-800">No connections match search</h3>
-              <p className="text-sm text-gray-400 mt-1 max-w-sm mx-auto">Add B2B contacts, attorneys, title agents, and home inspectors to grow your ecosystem.</p>
-              <button onClick={() => setIsModalOpen(true)} className="mt-5 inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-brand-navy text-white text-sm font-semibold hover:bg-brand-navy-light transition-colors">
-                <UserPlus className="h-4 w-4" />
-                Add Connection
-              </button>
-            </div>
           )}
         </div>
       )}
@@ -818,7 +1489,7 @@ export function NetworkPage() {
                         className="font-extrabold text-gray-900 text-sm border-b border-transparent hover:border-gray-300 focus:border-brand-navy focus:outline-none bg-transparent py-0.5 px-1 rounded w-full"
                       />
                     </div>
-                    
+
                     <button
                       type="button"
                       onClick={() => handleRemoveMember(member.id)}
@@ -900,22 +1571,38 @@ export function NetworkPage() {
 
       {tab === 'referrals' && (
 
-        /* Referral Exchange Board */
+        /* Private referral tracking */
         <div className="bg-white rounded-2xl border border-gray-100 shadow-card overflow-hidden">
-          <div className="px-6 py-4 border-b border-gray-100">
+          <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-4 border-b border-gray-100">
             <h3 className="font-bold text-gray-800 flex items-center gap-2">
               <FileText className="h-5 w-5 text-blue-600" />
-              B2B Client Referrals (Give & Get Clients)
+              Private Client Introductions
             </h3>
+            {['admin', 'broker'].includes(user?.role || '') && (
+              <select
+                value={referralCreatedByFilter}
+                onChange={(e) => {
+                  const sender = e.target.value
+                  setReferralCreatedByFilter(sender)
+                  fetchReferrals(sender)
+                }}
+                className="rounded-xl border border-gray-200 bg-white px-3 py-2 text-sm focus:outline-none"
+                aria-label="Filter introductions by sender"
+              >
+                <option value="me">My introductions</option>
+                <option value="all">Brokerage oversight</option>
+                {users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+              </select>
+            )}
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
                 <tr className="text-xs font-semibold text-gray-400 border-b border-gray-100 text-left bg-gray-50/50">
                   <th className="px-6 py-4">Client Name</th>
-                  <th className="px-6 py-4">Referral Type</th>
-                  <th className="px-6 py-4">Sender</th>
-                  <th className="px-6 py-4">Recipient Professional</th>
+                  <th className="px-6 py-4">Client Need</th>
+                  <th className="px-6 py-4">Introduced By</th>
+                  <th className="px-6 py-4">Connection</th>
                   <th className="px-6 py-4">Status</th>
                   <th className="px-6 py-4">Experience</th>
                   <th className="px-6 py-4">Notes</th>
@@ -949,7 +1636,7 @@ export function NetworkPage() {
                         r.status === 'accepted' ? 'bg-blue-50 text-blue-700 border border-blue-200' :
                         r.status === 'completed' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-red-50 text-red-700 border border-red-200'
                       )}>
-                        {r.status}
+                        {INTRODUCTION_STATUS_LABELS[r.status] || r.status}
                       </span>
                     </td>
                     <td className="px-6 py-4 text-xs text-gray-600">{r.experience_rating ? `${r.experience_rating}/5` : '—'}</td>
@@ -960,14 +1647,14 @@ export function NetworkPage() {
                           <button
                             onClick={() => handleUpdateReferralStatus(r.id, 'accepted')}
                             className="bg-blue-600 hover:bg-blue-700 text-white p-1 rounded-lg transition-colors"
-                            title="Accept Referral"
+                            title="Mark in progress"
                           >
                             <Check className="h-3.5 w-3.5" />
                           </button>
                           <button
                             onClick={() => handleUpdateReferralStatus(r.id, 'rejected')}
                             className="bg-red-50 text-red-600 hover:bg-red-100 p-1 rounded-lg transition-colors"
-                            title="Reject Referral"
+                            title="Mark declined"
                           >
                             <X className="h-3.5 w-3.5" />
                           </button>
@@ -978,7 +1665,7 @@ export function NetworkPage() {
                           onClick={() => handleUpdateReferralStatus(r.id, 'completed')}
                           className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold px-2 py-1 rounded-lg transition-colors"
                         >
-                          Complete Deal
+                          Mark Completed
                         </button>
                       )}
                     </td>
@@ -987,7 +1674,7 @@ export function NetworkPage() {
                 {referrals.length === 0 && (
                   <tr>
                     <td colSpan={7} className="text-center py-12 text-gray-400">
-                      No referrals logged. Click "Refer Client" in directory list to send clients B2B!
+                      No introductions logged in this view. Create one from a connection card.
                     </td>
                   </tr>
                 )}
@@ -1008,37 +1695,35 @@ export function NetworkPage() {
         </div>
       )}
 
-      {/* Refer Client Modal */}
+      {/* Create client introduction modal */}
       {isReferralModalOpen && selectedConnection && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
           <div className="w-full max-w-md rounded-2xl bg-white shadow-xl">
             <div className="flex items-center justify-between border-b border-gray-100 p-6">
               <div>
-                <h2 className="text-lg font-bold text-gray-900">Send B2B Referral</h2>
+                <h2 className="text-lg font-bold text-gray-900">Create Client Introduction</h2>
                 <p className="text-xs text-gray-500">To: {selectedConnection.name} ({selectedConnection.type})</p>
               </div>
               <button onClick={() => { setIsReferralModalOpen(false); setSelectedConnection(null); }} className="rounded-lg p-2 text-gray-400 hover:bg-gray-100">
                 ✕
               </button>
             </div>
-            
+
             <form onSubmit={handleSendReferral} className="p-6 space-y-4">
               <div>
-                <label className="mb-1 block text-sm font-medium text-gray-700">Client/Customer Name *</label>
-                <input required name="client_name" placeholder="Johnathan Miller" className="w-full rounded-lg border border-gray-300 px-4 py-2 text-sm focus:border-blue-500 focus:outline-none" />
-              </div>
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="mb-1 block text-sm font-medium text-gray-700">Client Email</label>
-                  <input type="email" name="client_email" placeholder="john@email.com" className="w-full rounded-lg border border-gray-300 px-4 py-2 text-sm focus:border-blue-500 focus:outline-none" />
-                </div>
-                <div>
-                  <label className="mb-1 block text-sm font-medium text-gray-700">Client Phone</label>
-                  <input type="tel" name="client_phone" placeholder="555-0192" className="w-full rounded-lg border border-gray-300 px-4 py-2 text-sm focus:border-blue-500 focus:outline-none" />
-                </div>
+                <label className="mb-1 block text-sm font-medium text-gray-700">CRM Person *</label>
+                <select required name="crm_contact_id" defaultValue="" className="w-full rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm focus:border-blue-500 focus:outline-none">
+                  <option value="" disabled>Select an existing CRM person</option>
+                  {crmContacts.map((contact) => (
+                    <option key={contact.id} value={contact.id}>
+                      {`${contact.first_name} ${contact.last_name}`.trim()} — {contact.email || contact.phone || contact.type || 'CRM contact'}
+                    </option>
+                  ))}
+                </select>
+                <p className="mt-1.5 text-xs text-gray-500">Contact details come from CRM, so they are not entered or duplicated here.</p>
               </div>
               <div>
-                <label className="mb-1 block text-sm font-medium text-gray-700">Referral Type</label>
+                <label className="mb-1 block text-sm font-medium text-gray-700">Client Need</label>
                 <select name="referral_type" className="w-full rounded-lg border border-gray-300 px-4 py-2 text-sm focus:border-blue-500 focus:outline-none bg-white">
                   <option value="buy">Buying Client (Giving a buyer)</option>
                   <option value="sell">Selling Client (Giving a seller/listing)</option>
@@ -1050,7 +1735,7 @@ export function NetworkPage() {
               </div>
               <div className="mt-6 flex justify-end gap-3 pt-2">
                 <button type="button" onClick={() => { setIsReferralModalOpen(false); setSelectedConnection(null); }} className="rounded-lg px-4 py-2 text-sm font-medium text-gray-600 hover:bg-gray-100">Cancel</button>
-                <button type="submit" className="rounded-lg bg-blue-600 hover:bg-blue-700 px-4 py-2 text-sm font-medium text-white">Send Referral</button>
+                <button type="submit" className="rounded-lg bg-blue-600 hover:bg-blue-700 px-4 py-2 text-sm font-medium text-white">Create Introduction</button>
               </div>
             </form>
           </div>
@@ -1058,7 +1743,8 @@ export function NetworkPage() {
       )}
 
       {isModalOpen && (
-        <NewConnectionModal 
+        <NewConnectionModal
+          initialData={{ is_private: true }}
           onClose={() => setIsModalOpen(false)}
           onSuccess={() => {
             setIsModalOpen(false)
@@ -1067,7 +1753,7 @@ export function NetworkPage() {
         />
       )}
 
-      {/* Referral Handshake Notice Modal */}
+      {/* Client introduction confirmation */}
       {handshakeNotice && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-in fade-in duration-150">
           <div className="w-full max-w-md rounded-2xl bg-white shadow-2xl overflow-hidden border border-gray-200">
@@ -1075,7 +1761,7 @@ export function NetworkPage() {
               <div className="h-12 w-12 rounded-full bg-white/20 flex items-center justify-center mx-auto mb-3 text-white">
                 <Check className="h-6 w-6" />
               </div>
-              <h3 className="font-extrabold text-xl">Referral Handshake Created</h3>
+              <h3 className="font-extrabold text-xl">Client Introduction Created</h3>
               <p className="text-xs text-emerald-100 mt-1">Tracked record logged in database</p>
             </div>
 
@@ -1085,8 +1771,8 @@ export function NetworkPage() {
               </p>
 
               <div className="p-3 bg-gray-50 rounded-xl border border-gray-200 text-xs text-gray-600">
-                <p className="font-bold text-gray-800 mb-1">Manual Introduction Handshake Triggers:</p>
-                <p>Click below to open pre-formatted email or SMS introduction with all client details attached.</p>
+                <p className="font-bold text-gray-800 mb-1">Send the introduction when ready</p>
+                <p>Open a pre-filled email or text, review it, and send it from your own account.</p>
               </div>
 
               <div className="flex flex-col gap-2.5 pt-2">
@@ -1279,5 +1965,3 @@ export function NetworkPage() {
     </Layout>
   )
 }
-
-

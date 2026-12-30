@@ -1,9 +1,12 @@
-import { useState, useEffect, useRef, useCallback } from 'react'
+import { NEW_LISTING_PATH } from '@/domain/listingDraft'
+import { formatListingStatus, getListingStreet } from '@/domain/listingDisplay'
+import { useState, useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
-  PlusCircle, PhoneCall, Building2, UserPlus, FilePlus,
+  PlusCircle, PhoneCall, Building2, UserPlus, FilePlus, Bookmark, BookOpen, ExternalLink,
   ArrowRight, Settings, Loader2, User2, FileText, Network, X, Command, Sparkles
 } from 'lucide-react'
+import { getCollectionLabel } from '@/domain/bookmarks'
 
 
 interface CommandItem {
@@ -21,6 +24,8 @@ interface SearchResults {
   transactions?: any[]
   listings?: any[]
   network?: any[]
+  bookmarks?: Array<{ id: string; title: string; url: string; domain: string; collection: string; scope: string }>
+  kbDocs?: Array<{ id: string; slug: string; title: string; space: string; accessTier: number }>
 }
 
 interface CommandPaletteProps {
@@ -46,7 +51,6 @@ export function CommandPalette({
   const [loading, setLoading] = useState(false)
   const [focusedIndex, setFocusedIndex] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
-  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   // Focus input when modal opens
   useEffect(() => {
@@ -72,7 +76,7 @@ export function CommandPalette({
         if (onOpenNewDeal) {
           onOpenNewDeal()
         } else {
-          navigate('/transactions?action=new-deal')
+          navigate('/transactions/pipeline?action=new-deal')
         }
       },
     },
@@ -89,15 +93,15 @@ export function CommandPalette({
       },
     },
     {
-      id: 'cmd-open-mls',
-      command: '/open-mls',
-      label: 'Open MLS Listings',
-      description: 'Search live inventory and MLS property listings',
+      id: 'cmd-open-listings',
+      command: '/listings',
+      label: 'Open Listings',
+      description: 'Browse brokerage and personal property listings',
       icon: Building2,
       category: 'navigation',
       action: () => {
         onClose()
-        navigate('/inventory/mls')
+        navigate('/listings')
       },
     },
     {
@@ -128,15 +132,15 @@ export function CommandPalette({
         if (onOpenNewListing) {
           onOpenNewListing()
         } else {
-          navigate('/inventory?action=add-listing')
+          navigate(NEW_LISTING_PATH)
         }
       },
     },
     {
       id: 'cmd-referral',
       command: '/referral',
-      label: 'Refer Client to Network',
-      description: 'Create a tracked referral handshake to vendor or agent',
+      label: 'Create Client Introduction',
+      description: 'Create a private, tracked introduction to a network connection',
       icon: Network,
       category: 'action',
       action: () => {
@@ -146,6 +150,30 @@ export function CommandPalette({
         } else {
           navigate('/network?action=referral')
         }
+      },
+    },
+    {
+      id: 'cmd-bookmarks',
+      command: '/bookmarks',
+      label: 'Open Bookmarks Library',
+      description: 'Browse MLS, NY gov, marketing syndication, and personal bookmarks',
+      icon: Bookmark,
+      category: 'navigation',
+      action: () => {
+        onClose()
+        navigate('/resources/bookmarks')
+      },
+    },
+    {
+      id: 'cmd-kb',
+      command: '/kb',
+      label: 'Open Knowledge Base',
+      description: 'Search Company Brain SOPs, brokerage procedures, and compliance docs',
+      icon: BookOpen,
+      category: 'navigation',
+      action: () => {
+        onClose()
+        navigate('/resources/kb')
       },
     },
     {
@@ -172,42 +200,38 @@ export function CommandPalette({
     return cmd.command.toLowerCase().includes(q) || cmd.label.toLowerCase().includes(q) || cmd.description.toLowerCase().includes(q)
   })
 
-  // Perform backend search for non-slash queries
-  const doSearch = useCallback(async (q: string) => {
-    if (q.length < 2 || q.startsWith('/')) {
-      setResults(null)
-      setLoading(false)
-      return
-    }
-    setLoading(true)
-    try {
-      const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`)
-      const json = await res.json()
-      if (json.success) {
-        setResults(json.data)
-      }
-    } catch {
-      /* ignore */
-    } finally {
-      setLoading(false)
-    }
-  }, [])
-
   useEffect(() => {
-    if (debounceRef.current) clearTimeout(debounceRef.current)
-    if (!query || query.startsWith('/')) {
-      setResults(null)
+    const q = query.trim()
+    setResults(null)
+    if (!isOpen || q.length < 2 || q.startsWith('/')) {
+      setLoading(false)
       return
     }
-    debounceRef.current = setTimeout(() => doSearch(query), 250)
+
+    const controller = new AbortController()
+    setLoading(true)
+    const timer = setTimeout(async () => {
+      try {
+        const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`, { signal: controller.signal })
+        const json = await res.json()
+        if (json.success && !controller.signal.aborted) setResults(json.data)
+      } catch {
+        /* The next query can retry. */
+      } finally {
+        if (!controller.signal.aborted) setLoading(false)
+      }
+    }, 120)
     return () => {
-      if (debounceRef.current) clearTimeout(debounceRef.current)
+      clearTimeout(timer)
+      controller.abort()
     }
-  }, [query, doSearch])
+  }, [isOpen, query])
 
   // Flattened results for keyboard navigation
   type FlatItem =
     | { kind: 'command'; item: CommandItem }
+    | { kind: 'kb'; item: NonNullable<SearchResults['kbDocs']>[number] }
+    | { kind: 'bookmark'; item: NonNullable<SearchResults['bookmarks']>[number] }
     | { kind: 'contact'; item: any }
     | { kind: 'transaction'; item: any }
     | { kind: 'listing'; item: any }
@@ -220,15 +244,27 @@ export function CommandPalette({
 
   // Add search results if query is not slash command
   if (results && !query.startsWith('/')) {
-    results.contacts?.slice(0, 4).forEach((c) => flatList.push({ kind: 'contact', item: c }))
-    results.transactions?.slice(0, 4).forEach((t) => flatList.push({ kind: 'transaction', item: t }))
-    results.listings?.slice(0, 4).forEach((l) => flatList.push({ kind: 'listing', item: l }))
-    results.network?.slice(0, 4).forEach((n) => flatList.push({ kind: 'network', item: n }))
+    results.kbDocs?.forEach((doc) => flatList.push({ kind: 'kb', item: doc }))
+    results.bookmarks?.forEach((b) => flatList.push({ kind: 'bookmark', item: b }))
+    results.contacts?.forEach((c) => flatList.push({ kind: 'contact', item: c }))
+    results.transactions?.forEach((t) => flatList.push({ kind: 'transaction', item: t }))
+    results.listings?.forEach((l) => flatList.push({ kind: 'listing', item: l }))
+    results.network?.forEach((n) => flatList.push({ kind: 'network', item: n }))
   }
 
   const handleSelect = (item: FlatItem) => {
     if (item.kind === 'command') {
       item.item.action()
+    } else if (item.kind === 'kb') {
+      onClose()
+      navigate(`/resources/kb/${item.item.slug}`)
+    } else if (item.kind === 'bookmark') {
+      onClose()
+      void fetch(`/api/bookmarks/${encodeURIComponent(item.item.id)}/click`, {
+        method: 'POST',
+        credentials: 'include',
+      }).catch(() => {})
+      window.open(item.item.url, '_blank', 'noopener,noreferrer')
     } else if (item.kind === 'contact') {
       onClose()
       navigate(`/marketing/crm/${item.item.id}`)
@@ -264,7 +300,10 @@ export function CommandPalette({
   if (!isOpen) return null
 
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center pt-16 sm:pt-24 px-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-150">
+    <div
+      className="fixed inset-0 z-50 flex items-start justify-center pt-16 sm:pt-24 px-4 bg-black/60 animate-in fade-in duration-150"
+      onClick={onClose}
+    >
       <div
         className="w-full max-w-2xl bg-white border border-gray-200 shadow-2xl rounded-2xl overflow-hidden flex flex-col max-h-[80vh] transition-all"
         onClick={(e) => e.stopPropagation()}
@@ -283,7 +322,7 @@ export function CommandPalette({
               setFocusedIndex(0)
             }}
             onKeyDown={handleKeyDown}
-            placeholder="Type a command (/new-deal, /open-mls) or search..."
+            placeholder="Type a command (/new-deal, /listings, /bookmarks) or search..."
             className="flex-1 bg-transparent text-gray-900 placeholder-gray-400 text-base focus:outline-none"
           />
           {query && (
@@ -359,6 +398,65 @@ export function CommandPalette({
                 Workspace Search Results
               </div>
 
+              {/* Knowledge Base */}
+              {results.kbDocs && results.kbDocs.length > 0 && (
+                <div className="mt-1">
+                  <div className="px-3 py-1 text-[11px] font-semibold text-violet-600">Knowledge Base</div>
+                  {results.kbDocs.map((doc) => {
+                    const idx = flatList.findIndex((f) => f.kind === 'kb' && f.item.id === doc.id)
+                    const isSelected = idx === focusedIndex
+                    return (
+                      <button
+                        key={doc.id}
+                        onClick={() => handleSelect({ kind: 'kb', item: doc })}
+                        onMouseEnter={() => setFocusedIndex(idx)}
+                        className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-left transition-all ${
+                          isSelected ? 'bg-violet-600 text-white' : 'hover:bg-gray-100 text-gray-700'
+                        }`}
+                      >
+                        <BookOpen className={`h-4 w-4 flex-shrink-0 ${isSelected ? 'text-white' : 'text-violet-500'}`} />
+                        <div className="flex-1 min-w-0">
+                          <span className="text-sm font-medium truncate block">{doc.title}</span>
+                          <span className={`text-xs truncate block ${isSelected ? 'text-violet-100' : 'text-gray-400'}`}>
+                            {doc.space} · Tier {doc.accessTier}
+                          </span>
+                        </div>
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+
+              {/* Bookmarks */}
+              {results.bookmarks && results.bookmarks.length > 0 && (
+                <div className="mt-1">
+                  <div className="px-3 py-1 text-[11px] font-semibold text-indigo-600">Bookmarks &amp; Portals</div>
+                  {results.bookmarks.map((b) => {
+                    const idx = flatList.findIndex((f) => f.kind === 'bookmark' && f.item.id === b.id)
+                    const isSelected = idx === focusedIndex
+                    return (
+                      <button
+                        key={b.id}
+                        onClick={() => handleSelect({ kind: 'bookmark', item: b })}
+                        onMouseEnter={() => setFocusedIndex(idx)}
+                        className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-left transition-all ${
+                          isSelected ? 'bg-indigo-600 text-white' : 'hover:bg-gray-100 text-gray-700'
+                        }`}
+                      >
+                        <Bookmark className={`h-4 w-4 flex-shrink-0 ${isSelected ? 'text-white' : 'text-indigo-500'}`} />
+                        <div className="flex-1 min-w-0">
+                          <span className="text-sm font-medium truncate block">{b.title}</span>
+                          <span className={`text-xs truncate block ${isSelected ? 'text-indigo-100' : 'text-gray-400'}`}>
+                            {b.domain} · {getCollectionLabel(b.collection)}
+                          </span>
+                        </div>
+                        <ExternalLink className={`h-3.5 w-3.5 flex-shrink-0 ${isSelected ? 'text-indigo-100' : 'text-gray-400'}`} />
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+
               {/* Contacts */}
               {results.contacts && results.contacts.length > 0 && (
                 <div className="mt-1">
@@ -420,10 +518,16 @@ export function CommandPalette({
               {/* Listings */}
               {results.listings && results.listings.length > 0 && (
                 <div className="mt-1">
-                  <div className="px-3 py-1 text-[11px] font-semibold text-amber-600">MLS Listings</div>
+                  <div className="px-3 py-1 text-[11px] font-semibold text-amber-600">Listings</div>
                   {results.listings.map((l) => {
                     const idx = flatList.findIndex((f) => f.kind === 'listing' && f.item.id === l.id)
                     const isSelected = idx === focusedIndex
+                    const details = [
+                      [l.city, l.state].filter(Boolean).join(', '),
+                      l.status && formatListingStatus(l.status),
+                      l.isArchived && 'Archived',
+                      l.price > 0 && `$${Number(l.price).toLocaleString()}`,
+                    ].filter(Boolean).join(' · ')
                     return (
                       <button
                         key={l.id}
@@ -435,9 +539,9 @@ export function CommandPalette({
                       >
                         <Building2 className={`h-4 w-4 ${isSelected ? 'text-white' : 'text-amber-500'}`} />
                         <div className="flex-1 min-w-0">
-                          <span className="text-sm font-medium truncate block">{l.address || l.title || 'Listing'}</span>
+                          <span className="text-sm font-medium truncate block">{getListingStreet(l) || 'Listing'}</span>
                           <span className={`text-xs truncate block ${isSelected ? 'text-amber-100' : 'text-gray-400'}`}>
-                            {l.city}, {l.state} · ${l.price ? Number(l.price).toLocaleString() : 'N/A'}
+                            {details}
                           </span>
                         </div>
                       </button>

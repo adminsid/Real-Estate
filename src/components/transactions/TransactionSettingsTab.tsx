@@ -12,16 +12,18 @@ export function TransactionSettingsTab({ setLockConfirmOpen }: TransactionSettin
   const { user } = useAuth()
   const {
     data,
+    directoryUsers,teamDirectoryLoading,teamDirectoryError,loadTeamDirectory,
     handleUpdateDetails,
     handleAddTeamMember,
     handleRemoveTeamMember,
     handleDeleteDeal
   } = useTransactionDetail()
 
-  const { transaction: tx, team = [], directoryUsers = [] } = data
+  const { transaction: tx, team = [] } = data
   const isBrokerOrAdmin = user && ['admin', 'broker'].includes(user.role)
   const isLocked = tx.is_locked === 1
   const canEdit = !isLocked || isBrokerOrAdmin
+  const canManageTeam=canEdit && (data.team_permissions?.manage ?? (isBrokerOrAdmin || tx.assigned_to===user?.id))
 
   const [settingName, setSettingName] = useState(tx.name || '')
   const [isSavingSettings, setIsSavingSettings] = useState(false)
@@ -39,7 +41,7 @@ export function TransactionSettingsTab({ setLockConfirmOpen }: TransactionSettin
 
   const filteredDirectory = directoryUsers.filter((u: any) => {
     const q = teamSearchQuery.toLowerCase()
-    return u.id !== user?.id && !team.some((t: any) => t.user_id === u.id) &&
+    return u.id !== tx.assigned_to && u.id !== user?.id && !team.some((t: any) => t.user_id === u.id) &&
       ((u.name || '').toLowerCase().includes(q) || (u.email || '').toLowerCase().includes(q) || (u.license_number || '').toLowerCase().includes(q))
   })
 
@@ -219,7 +221,7 @@ export function TransactionSettingsTab({ setLockConfirmOpen }: TransactionSettin
                   <p className="text-xs text-gray-500 capitalize">{t.role?.replace('-', ' ')} {t.license_number ? `• Lic: ${t.license_number}` : ''}</p>
                 </div>
               </div>
-              {t.user_id !== user?.id && canEdit && (
+              {canManageTeam && (
                 <button
                   onClick={() => handleRemoveTeamMember(t.user_id)}
                   className="text-red-500 hover:text-red-700 text-xs font-semibold"
@@ -234,42 +236,45 @@ export function TransactionSettingsTab({ setLockConfirmOpen }: TransactionSettin
           )}
         </div>
 
-        {canEdit && team.length < 4 && (
+        {canManageTeam && team.length < 4 && (
           <div className="relative max-w-sm mt-2">
             <label className="text-xs font-semibold text-gray-500 mb-1 block">Add workspace member</label>
             <div className="relative">
               <input
                 type="text"
+                disabled={isAddingTeam}
+                onKeyDown={event=>{if(event.key==='Escape')setIsTeamDropdownOpen(false)}}
                 className="w-full rounded-lg border border-gray-300 px-3 py-2 text-xs focus:border-blue-500 bg-white"
+                aria-label="Add workspace member"
                 placeholder="Search name, email or license..."
                 value={teamSearchQuery}
                 onChange={(e) => {
                   setTeamSearchQuery(e.target.value)
                   setIsTeamDropdownOpen(true)
                 }}
-                onFocus={() => setIsTeamDropdownOpen(true)}
-                onBlur={() => setTimeout(() => setIsTeamDropdownOpen(false), 200)}
+                onFocus={() => {setIsTeamDropdownOpen(true);void loadTeamDirectory()}}
+                onBlur={event=>{if(!event.currentTarget.parentElement?.contains(event.relatedTarget))setIsTeamDropdownOpen(false)}}
               />
               {isAddingTeam && (
                 <div className="absolute right-3 top-2.5">
                   <Loader2 className="h-3.5 w-3.5 animate-spin text-gray-400" />
                 </div>
               )}
-              {isTeamDropdownOpen && filteredDirectory.length > 0 && (
+              {isTeamDropdownOpen && teamDirectoryLoading && <p role="status" className="p-3 text-xs text-gray-500">Loading workspace members…</p>}
+              {teamDirectoryError && <p role="alert" className="mt-2 text-xs text-red-700">{teamDirectoryError}<button type="button" className="underline ml-2" onClick={()=>void loadTeamDirectory()}>Retry</button></p>}
+              {isTeamDropdownOpen && !teamDirectoryLoading && !teamDirectoryError && filteredDirectory.length===0 && <p className="p-3 text-xs text-gray-500">No eligible workspace members match your search.</p>}
+              {isTeamDropdownOpen && !teamDirectoryLoading && filteredDirectory.length > 0 && (
                 <ul className="absolute z-10 mt-1 max-h-48 w-full overflow-y-auto rounded-lg border border-gray-200 bg-white shadow-lg">
                   {filteredDirectory.map((u: any) => (
                     <li
                       key={u.id}
-                      onMouseDown={(e) => {
-                        e.preventDefault()
-                        handleAddMember(u.id)
-                      }}
+
                       className="cursor-pointer px-4 py-2 text-xs hover:bg-gray-50 flex flex-col justify-center text-left"
                     >
-                      <span className="font-medium text-gray-900">{u.name || (u.first_name + ' ' + u.last_name)}</span>
+                      <button type="button" disabled={isAddingTeam} onMouseDown={event=>event.preventDefault()} onClick={()=>void handleAddMember(u.id)} className="w-full text-left"><span className="font-medium text-gray-900">{u.name || (u.first_name + ' ' + u.last_name)}</span>
                       <span className="text-[10px] text-gray-500 truncate">
                         {u.email} {u.license_number ? `• Lic: ${u.license_number}` : ''}
-                      </span>
+                      </span></button>
                     </li>
                   ))}
                 </ul>
@@ -279,17 +284,44 @@ export function TransactionSettingsTab({ setLockConfirmOpen }: TransactionSettin
         )}
       </div>
 
+      {/* Statutory Retention & Compliance Record Panel */}
+      <div className="space-y-4 pt-4 border-t border-gray-100">
+        <h4 className="font-bold text-gray-800 text-sm border-b border-gray-100 pb-2">NYS DOS & IRS Statutory Compliance Record</h4>
+        <div className="bg-purple-50/50 p-4 rounded-xl border border-purple-200 space-y-2 text-xs text-purple-950">
+          <div className="flex items-center justify-between">
+            <span className="font-bold">NYS DOS § 175.23 Mandatory Period:</span>
+            <span className="font-bold px-2 py-0.5 rounded-full bg-purple-100 text-purple-900 border border-purple-300">
+              3 Years Minimum
+            </span>
+          </div>
+          <div className="flex items-center justify-between">
+            <span className="font-bold">IRS & Financial Tax Audit Vault:</span>
+            <span className="font-bold px-2 py-0.5 rounded-full bg-purple-100 text-purple-900 border border-purple-300">
+              7 Years Standard
+            </span>
+          </div>
+          <p className="text-[11px] text-purple-800 pt-1 leading-relaxed">
+            All transaction files, executed contracts of sale, REBNY financial applications, lead disclosures, and broker communications are retained in immutable archival storage to satisfy licensing and taxation audit compliance.
+          </p>
+        </div>
+      </div>
+
       {/* Danger Zone */}
       {isBrokerOrAdmin && (
         <div className="space-y-4 pt-4 border-t border-red-100 bg-red-50/30 p-4 rounded-xl border border-red-200">
           <h4 className="font-bold text-red-800 text-sm">Danger Zone</h4>
           <p className="text-xs text-gray-600">
-            Deleting a deal deletes all task lists, comments, real-time Outcomes history, and files forever. This action cannot be undone.
+            Deleting a deal removes all task lists, comments, broker intelligence history, and documents.
+            {tx.status === 'closed' && (
+              <span className="block mt-1 font-semibold text-rose-800">
+                ⚠️ Notice: NYS Real Property Law requires active brokerages to maintain closed transaction files for 3 years. Deleting records prior to statutory expiration is strictly monitored.
+              </span>
+            )}
           </p>
           <button
             onClick={onDeleteDeal}
             disabled={isDeleting}
-            className="inline-flex items-center gap-1.5 text-xs font-bold bg-red-600 hover:bg-red-700 text-white px-4 py-2 rounded-lg shadow-sm"
+            className="inline-flex items-center gap-1.5 text-xs font-bold bg-red-600 hover:bg-red-700 text-white px-4 py-2 rounded-lg shadow-sm cursor-pointer"
           >
             <Trash2 className="h-4 w-4" /> {isDeleting ? 'Deleting...' : 'Delete Transaction'}
           </button>

@@ -1,0 +1,90 @@
+/*
+ * Prime America Workspace — Canonical Design Tokens
+ *
+ * Single source of truth for internal Workspace UI surfaces, ink, borders,
+ * radii, elevation, semantic states, and tenant-themeable brand actions.
+ *
+ * Connect (src/connect/connect.css) intentionally maintains its own
+ * client-facing editorial identity and does not inherit this file.
+ */
+
+:root {
+  /* Tenant-themeable brand fallbacks (overridden at runtime by BrandingStyles in App.tsx) */
+  --brand-primary: #0f2040;
+  --brand-primary-light: #29435b;
+  --brand-primary-muted: #526479;
+  --brand-accent: #c9a84c;
+  --brand-accent-light: #d8be73;
+  --brand-accent-dark: #b99306;
+
+  /* Typography */
+  --ws-font-sans: 'Inter', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+
+  /* Surfaces & Canvas */
+  --ws-canvas: #f8fafc;
+  --ws-surface: #ffffff;
+  --ws-surface-subtle: #f8fafc;
+  --ws-surface-muted: #f1f5f9;
+  --ws-surface-hover: #eef2f6;
+  --ws-surface-active: #f4f7fb;
+
+  /* Ink / Text Hierarchy */
+  --ws-ink-strong: #0f172a;
+  --ws-ink: #1e293b;
+  --ws-ink-secondary: #334155;
+  --ws-ink-subtle: #526479;
+  --ws-ink-muted: #64748b;
+
+  /* Borders & Dividers */
+  --ws-border: #e2e8f0;
+  --ws-border-subtle: #edf1f5;
+  --ws-border-input: #cbd5e1;
+  --ws-border-strong: #94a3b8;
+
+  /* Primary Actions, Links & Focus */
+  --ws-primary: var(--brand-primary);
+  --ws-primary-hover: color-mix(in srgb, var(--ws-primary) 82%, black);
+  --ws-primary-foreground: #ffffff;
+  --ws-primary-soft: color-mix(in srgb, var(--ws-primary) 8%, white);
+  --ws-link: color-mix(in srgb, var(--ws-primary) 85%, #29435b);
+  --ws-ring: var(--brand-accent-dark);
+
+  /* Accent / Info */
+  --ws-accent: var(--brand-accent);
+  --ws-accent-soft: #fff9ed;
+  --ws-accent-border: #eadbb9;
+  --ws-info: #1d4ed8;
+  --ws-info-soft: #eff6ff;
+  --ws-info-border: #bfdbfe;
+
+  /* Semantic Statuses */
+  --ws-success: #23634a;
+  --ws-success-soft: #edf7f1;
+  --ws-success-border: #c6e6d5;
+
+  --ws-warning: #8a570d;
+  --ws-warning-soft: #fff4df;
+  --ws-warning-border: #eadbb9;
+
+  --ws-danger: #b52c35;
+  --ws-danger-ink: #9f2931;
+  --ws-danger-soft: #fcecef;
+  --ws-danger-border: #f3c6c6;
+
+  /* Radii */
+  --ws-radius-xs: 0.375rem;
+  --ws-radius-sm: 0.5rem;
+  --ws-radius-md: 0.75rem;
+  --ws-radius-lg: 1rem;
+  --ws-radius-full: 9999px;
+
+  /* Elevation */
+  --ws-shadow-xs: 0 1px 2px rgb(15 23 42 / 0.05);
+  --ws-shadow-sm: 0 2px 8px rgb(15 32 64 / 0.06);
+  --ws-shadow-md: 0 6px 24px rgb(15 32 64 / 0.12);
+  --ws-shadow-lg: 0 16px 48px rgb(15 23 42 / 0.16);
+
+  /* Accessible Control Sizing */
+  --ws-control-min-h: 2.75rem;
+  --ws-focus-outline: 3px solid var(--ws-ring);
+}

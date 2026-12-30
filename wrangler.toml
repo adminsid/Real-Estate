@@ -10,8 +10,16 @@ bucket = "./dist"
 
 # ── Environment variables (non-secret) ───────────────────────────────────────
 [vars]
+DIRECTORY_TENANT_ID = "tenant_primeamerica"
+BRAND_HUB_TENANT_ID = "tenant_primeamerica"
 APP_NAME    = "RE Workspace"
 APP_ENV     = "production"
+APP_BASE_URL = "https://workspace.primeamericany.com"
+
+# Private, invitation-based Connect pilot. Workspace remains the identity and CRM authority.
+CONNECT_ORIGIN = "https://connect.primeamericany.com"
+CONNECT_TENANT_ID = "tenant_primeamerica"
+CONNECT_SEARCH_ORIGIN = "https://search.primeamericany.com"
 
 # PLATFORM_HOSTNAME: The canonical workers.dev URL — used as internal fallback.
 # This is NOT the tenant identity hostname. workspace.primeamericany.com is the
@@ -28,12 +36,27 @@ INVENTORY_WORKER_URL = "https://inventory.primeamericarealestate.com"
 # workspace.primeamericany.com/openhouse was the old URL — this points to the actual Worker.
 OPENHOUSE_WORKER_URL = "https://openhouse.primeamericarealestate.com"
 
+# DIRECTOR.EXE Marketing OS
+DIRECTOR_DEFAULT_QUOTA = "5"
+DIRECTOR_MONTHLY_BUDGET_USD = "15.00"
+
+# ── Cloudflare Workers AI Binding ─────────────────────────────
+[ai]
+binding = "AI"
+
 # ── D1 Database — re-workspace-db ────────────────────────────────────────────
 [[d1_databases]]
 binding = "DB"
 database_name = "re-workspace-db"
 database_id = "c5532a8c-2d69-4474-8f42-58d2f96354cd"
 migrations_dir = "worker/db/migrations"
+
+# ── Dedicated Read-Only NY DOS License Mirror (ADR 032) ──────────────────────
+# Refresh dataset: node scripts/sync-ny-dos-mirror.mjs --remote
+[[d1_databases]]
+binding = "DOS_DB"
+database_name = "re-ny-dos-db"
+database_id = "bdedd962-f909-4198-a4cc-338f48248d44"
 
 # ── KV — email verification / password reset / invite tokens ─────────────────
 [[kv_namespaces]]
@@ -42,11 +65,21 @@ id = "d932bf6f7c1f4f24a0c9a27914cb9249"
 
 # ── Service Bindings — module workers (private, no public URL) ────────────────
 [[services]]
+binding = "AUTH"
+service = "prime-america-auth"
+[[services]]
 binding = "CRM"
 service = "re-crm"
 [[services]]
 binding = "TRANSACTIONS"
 service = "re-transactions"
+[[services]]
+binding = "PRIME_VIEW"
+service = "prime-view"
+[[services]]
+binding = "CONNECT_SEARCH"
+service = "prime-property-search-staging"
+entrypoint = "ConnectSearch"
 
 # ── R2 — file storage ─────────────────────────────────────────────────────────
 [[r2_buckets]]
@@ -84,12 +117,42 @@ zone_name = "primeamericany.com"
 [[routes]]
 pattern = "prime.searchtolive.com/*"
 zone_name = "searchtolive.com"
+# Preserve the existing Workspace custom domain alongside its route.
+[[routes]]
+pattern = "app.primeamericarealestate.com"
+custom_domain = true
+
+[[routes]]
+pattern = "connect.primeamericany.com"
+custom_domain = true
+
 # ── Secrets (set via: wrangler secret put <NAME>) ─────────────────────────────
 # JWT_SECRET          — random 64+ char string; signs all session JWTs
 # INTERNAL_API_SECRET — shared secret for inter-worker calls
 # INVENTORY_SYNC_SECRET — secret for inventory sync operations
 
+[triggers]
+crons = ["*/5 * * * *"]
+
 # ── Staging environment ───────────────────────────────────────────────────────
 [env.staging]
 name = "re-workspace-staging"
-vars = { APP_ENV = "staging", PLATFORM_HOSTNAME = "re-workspace-staging.lama-4db.workers.dev" }
+vars = { APP_ENV = "staging", PLATFORM_HOSTNAME = "re-workspace-staging.lama-4db.workers.dev", APP_BASE_URL = "https://re-workspace-staging.lama-4db.workers.dev" }
+
+# Tenant-scoped, hibernating listing change channels.
+[[durable_objects.bindings]]
+name = "LISTING_EVENTS"
+class_name = "ListingEvents"
+
+[[migrations]]
+tag = "listing-live-v1"
+new_sqlite_classes = ["ListingEvents"]
+
+# Tenant/project rooms for accepted project teammates.
+[[durable_objects.bindings]]
+name = "OPERATIONS_LIVE"
+class_name = "OperationsRoom"
+
+[[migrations]]
+tag = "operations-live-v1"
+new_sqlite_classes = ["OperationsRoom"]

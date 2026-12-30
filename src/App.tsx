@@ -1,7 +1,9 @@
+import { AppRefresh } from '@/components/system/AppRefresh'
 import { BrowserRouter } from 'react-router-dom'
 import { AuthProvider, useAuth } from '@/context/AuthContext'
 import { WorkspaceProvider } from '@/context/WorkspaceContext'
 import { NotificationProvider } from '@/context/NotificationContext'
+import { FeedbackHost } from '@/components/common/FeedbackHost'
 import { AppRoutes } from '@/routes'
 
 function BrandingStyles() {
@@ -25,9 +27,11 @@ export default function App() {
     <BrowserRouter>
       <AuthProvider>
         <BrandingStyles />
+        <AppRefresh />
         <WorkspaceProvider>
           <NotificationProvider>
             <AppRoutes />
+            <FeedbackHost />
           </NotificationProvider>
         </WorkspaceProvider>
       </AuthProvider>

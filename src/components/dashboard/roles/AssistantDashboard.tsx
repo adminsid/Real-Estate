@@ -1,19 +1,23 @@
+import { DashboardTools } from '../DashboardTools'
+import { isOpenDashboardDeal, isUpcomingClosing } from '../upcoming-closings'
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import * as Icons from 'lucide-react'
 import { SkeletonMetricGrid } from '@/components/common/SkeletonLoader'
-import { TodayActions } from '@/components/layout/TodayActions'
 import { useAuth } from '@/context/AuthContext'
-import { OPEN_PIPELINE_STATUSES } from '@/lib/transactionStatus'
+import type { AppModule, QuickLink } from '@/types'
 
 interface AssistantDashboardProps {
+  allowedAppModules: AppModule[]
   can: (module: string, action: string) => boolean
-  visibleQuickLinks: any[]
+  visibleQuickLinks: QuickLink[]
+  onEditQuickLinks?: () => void
 }
 
 export function AssistantDashboard({
-  can,
-  visibleQuickLinks,
+  allowedAppModules,
+  visibleQuickLinks = [],
+  onEditQuickLinks,
 }: AssistantDashboardProps) {
   const { isActingAsAssistant, principal } = useAuth()
   const [txStats, setTxStats] = useState({
@@ -32,25 +36,23 @@ export function AssistantDashboard({
   // Fetch transaction stats for the linked salesperson
   useEffect(() => {
     async function loadTxStats() {
-      if (!principal?.id) return
+      if (!principal?.id) {
+        setIsLoadingStats(false)
+        return
+      }
       try {
         const res = await fetch(`/api/transactions?assigned_to=${principal.id}`, { credentials: 'include' })
         const json = await res.json()
         if (json.success && Array.isArray(json.data)) {
           const txs = json.data
-          const now = Date.now()
-          const in14Days = now + 14 * 24 * 60 * 60 * 1000
 
           let active = 0
           let closingSoon = 0
           let missingMilestones = 0
 
           txs.forEach((t: any) => {
-            if (OPEN_PIPELINE_STATUSES.includes(t.status)) active++
-            if (t.target_close_date) {
-              const closeDate = Date.parse(t.target_close_date)
-              if (!isNaN(closeDate) && closeDate <= in14Days && closeDate >= Date.now()) closingSoon++
-            }
+            if (isOpenDashboardDeal(t)) active++
+            if (isUpcomingClosing(t)) closingSoon++
             if (t.status === 'under_contract' && (!t.escrow_date || !t.inspection_deadline || !t.appraisal_date)) {
               missingMilestones++
             }
@@ -68,7 +70,10 @@ export function AssistantDashboard({
   // Fetch contact stats for the linked salesperson
   useEffect(() => {
     async function loadContactStats() {
-      if (!principal?.id) return
+      if (!principal?.id) {
+        setIsLoadingStats(false)
+        return
+      }
       try {
         const res = await fetch(`/api/contacts/stats?assigned_to=${principal.id}`, { credentials: 'include' })
         const json = await res.json()
@@ -89,7 +94,7 @@ export function AssistantDashboard({
   }, [principal?.id])
 
   const workloadItems = useMemo(() => [
-    { key: 'activeTransactions', label: 'Active Transactions', value: txStats.active, color: '#3B82F6', href: '/transactions/pipeline', icon: Icons.LayoutDashboard },
+    { key: 'activeTransactions', label: 'Active Deals', value: txStats.active, color: '#3B82F6', href: '/transactions/pipeline', icon: Icons.LayoutDashboard },
     { key: 'delegatedContacts', label: 'Delegated Contacts', value: contactStats.total, color: '#3B82F6', href: '/marketing/crm', icon: Icons.Users },
     { key: 'dueToday', label: 'Due Today', value: contactStats.overdue + contactStats.needsFollowUp, color: '#F59E0B', href: '/marketing/crm?lead_stage=overdue', icon: Icons.Clock },
     { key: 'needsAttention', label: 'Needs Attention', value: txStats.missingMilestones + txStats.closingSoon, color: '#EF4444', href: '/transactions/pipeline', icon: Icons.AlertTriangle },
@@ -111,13 +116,6 @@ export function AssistantDashboard({
     }
     return items
   }, [txStats, contactStats])
-
-  const quickActions = useMemo(() => [
-    { label: 'Create Transaction', icon: Icons.Plus, href: '/transactions/pipeline', color: '#3B82F6', canAccess: can('transactions', 'write') },
-    { label: 'Add Contact', icon: Icons.UserPlus, href: '/marketing/crm', color: '#8B5CF6', canAccess: can('crm', 'write') },
-    { label: 'Open Pipeline', icon: Icons.LayoutDashboard, href: '/transactions/pipeline', color: '#10B981', canAccess: can('transactions', 'read') },
-    { label: 'Open CRM', icon: Icons.Users, href: '/marketing/crm', color: '#8B5CF6', canAccess: can('crm', 'read') },
-  ].filter(a => a.canAccess), [can])
 
   // Empty state when no active assignment
   if (!isActingAsAssistant || !principal) {
@@ -145,32 +143,23 @@ export function AssistantDashboard({
     <div>
       {/* ── Working-for banner is shown globally via ImpersonationBanner ── */}
 
-      {/* ── Do Today ────────────────────────────────────────────────────────── */}
-      <section className="mb-6">
-        <div className="flex items-center gap-2 mb-3">
-          <Icons.AlertCircle className="h-4 w-4 text-red-500" />
-          <h3 className="text-sm font-bold text-gray-800 uppercase tracking-wider">Do Today</h3>
-        </div>
-        <TodayActions />
-      </section>
-
       {/* ── My Workload ─────────────────────────────────────────────────────── */}
       <section className="mb-6">
         <div className="flex items-center gap-2 mb-3">
           <Icons.Target className="h-4 w-4 text-amber-600" />
-          <h3 className="text-sm font-bold text-gray-800 uppercase tracking-wider">My Workload</h3>
+          <h3 className="text-base font-semibold text-brand-navy">My Workload</h3>
         </div>
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           {isLoadingStats ? (
-            <SkeletonMetricGrid count={4} />
+            <div className="col-span-full"><SkeletonMetricGrid count={4} /></div>
           ) : (
             workloadItems.map((item) => (
               <Link
                 key={item.key}
                 to={item.href}
-                className="group rounded-xl p-4 border bg-white hover:shadow transition-all text-center"
+                className="dashboard-metric group"
               >
-                <div className="flex items-center justify-center mb-2">
+                <div className="flex items-center mb-3">
                   <item.icon className="h-5 w-5 text-gray-600 group-hover:scale-105 transition-transform" style={{ color: item.color }} />
                 </div>
                 <p className="text-2xl font-bold text-gray-900">{item.value.toString()}</p>
@@ -186,7 +175,7 @@ export function AssistantDashboard({
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-2">
             <Icons.AlertTriangle className="h-4 w-4 text-red-500" />
-            <h3 className="text-sm font-bold text-gray-800 uppercase tracking-wider">Needs Attention</h3>
+            <h3 className="text-base font-semibold text-brand-navy">Needs Attention</h3>
           </div>
           <Link to="/transactions/pipeline" className="text-xs font-semibold text-blue-600 hover:underline">
             View All →
@@ -213,52 +202,7 @@ export function AssistantDashboard({
         )}
       </section>
 
-      {/* ── Quick Actions ───────────────────────────────────────────────────── */}
-      <section className="mb-6">
-        <div className="flex items-center gap-2 mb-3">
-          <Icons.Zap className="h-4 w-4 text-purple-600" />
-          <h3 className="text-sm font-bold text-gray-800 uppercase tracking-wider">Quick Actions</h3>
-        </div>
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          {quickActions.map((action) => (
-            <Link
-              key={action.label}
-              to={action.href}
-              className="group rounded-xl border border-gray-100 bg-white hover:border-blue-200 hover:shadow p-4 transition-all flex items-start gap-3"
-            >
-              <div className="p-2 rounded-lg" style={{ backgroundColor: action.color + '18' }}>
-                <action.icon className="h-4 w-4" style={{ color: action.color }} />
-              </div>
-              <div>
-                <p className="text-xs font-bold text-gray-900 group-hover:text-blue-700">{action.label}</p>
-                <p className="text-[10px] text-gray-500">Quick access</p>
-              </div>
-            </Link>
-          ))}
-        </div>
-      </section>
-
-      {/* ── Quick Links (personal) ───────────────────────────────────────────── */}
-      {visibleQuickLinks.length > 0 && (
-        <section className="mb-6">
-          <h3 className="text-sm font-bold text-gray-800 uppercase tracking-wider mb-3">My Quick Links</h3>
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-            {visibleQuickLinks.map((link: any) => (
-              <Link
-                key={link.id}
-                to={link.url}
-                className="flex items-center gap-3 p-3 rounded-xl border border-gray-100 hover:bg-gray-50 transition-all group"
-              >
-                {(() => {
-                  const Icon = (Icons as any)[link.icon] || Icons.Link
-                  return <Icon className="h-5 w-5 text-brand-navy flex-shrink-0" />
-                })()}
-                <span className="truncate text-sm text-gray-700 group-hover:text-gray-900">{link.label}</span>
-              </Link>
-            ))}
-          </div>
-        </section>
-      )}
+      <DashboardTools modules={allowedAppModules} quickLinks={visibleQuickLinks} onEditQuickLinks={onEditQuickLinks} />
     </div>
   )
 }
